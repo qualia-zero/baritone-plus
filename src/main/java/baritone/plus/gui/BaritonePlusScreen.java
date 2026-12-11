@@ -511,26 +511,29 @@ public class BaritonePlusScreen extends Screen {
         this.addRenderableWidget(thinkingBtn);
         y += ROW_HEIGHT;
 
-        // Row 2: Dynamic Model Cycle | Refresh | Live AI Status / Stop
+        // Row 2: Dynamic Model Menu | Live AI Status / Stop
         if (loadingModels) {
             Button modelBtn = Button.builder(Component.literal("Model: §7Loading..."), btn -> {})
-                    .bounds(x, y, 212, 20).build();
+                    .bounds(x, y, 240, 20).build();
             modelBtn.active = false;
             this.addRenderableWidget(modelBtn);
         } else if (!hasKey) {
             Button modelBtn = Button.builder(Component.literal("Model: §cNo Key"), btn -> {})
-                    .bounds(x, y, 212, 20).build();
+                    .bounds(x, y, 240, 20).build();
             modelBtn.active = false;
             this.addRenderableWidget(modelBtn);
         } else if (cachedModels.isEmpty()) {
-            String errLabel = loadError != null ? "Model: §cFetch Error" : "Model: §7None";
-            Button modelBtn = Button.builder(Component.literal(errLabel), btn -> {})
-                    .bounds(x, y, 212, 20).build();
-            modelBtn.active = false;
-            this.addRenderableWidget(modelBtn);
+            String errLabel = loadError != null ? "Model: §cFetch Error (Retry)" : "Model: §7None (Reload)";
+            addActionRow(x, y, 240, errLabel, () -> {
+                showModelPicker = true;
+                modelSearchText = "";
+                modelPickerPage = 0;
+                refocusModelSearch = true;
+                this.rebuildWidgets();
+            });
         } else {
             String currentModel = cfg.aiBridge.model.isBlank() ? "(select)" : cfg.aiBridge.model;
-            addActionRow(x, y, 212, "Model: " + formatModelButtonLabel(currentModel) + " ▾", () -> {
+            addActionRow(x, y, 240, "Model: " + formatModelButtonLabel(currentModel) + " >", () -> {
                 showModelPicker = true;
                 modelSearchText = "";
                 modelPickerPage = 0;
@@ -538,18 +541,6 @@ public class BaritonePlusScreen extends Screen {
                 this.rebuildWidgets();
             });
         }
-
-        Button refreshBtn = Button.builder(Component.literal("↻"), btn -> {
-            BaritonePlusClient.AI_AGENT.invalidateModelCache(provider);
-            BaritonePlusClient.AI_AGENT.refreshModels(provider, () -> {
-                if (this.minecraft != null) {
-                    this.minecraft.execute(this::rebuildWidgets);
-                }
-            });
-            this.rebuildWidgets();
-        }).bounds(x + 216, y, 24, 20).build();
-        refreshBtn.active = hasKey && !loadingModels;
-        this.addRenderableWidget(refreshBtn);
 
         if (BaritonePlusClient.AI_AGENT.isRunning()) {
             addActionRow(x + 246, y, 114, "§cStop AI (Running)", () -> {
@@ -649,8 +640,8 @@ public class BaritonePlusScreen extends Screen {
     ) {
         int x = centerX - CONTROL_WIDTH / 2;
 
-        // Row 1: Search box | Refresh | Back
-        EditBox searchBox = new EditBox(this.font, x, y, 252, 20, Component.literal("Search Models"));
+        // Row 1: Search box | Reload | Back
+        EditBox searchBox = new EditBox(this.font, x, y, 236, 20, Component.literal("Search Models"));
         searchBox.setMaxLength(100);
         searchBox.setValue(modelSearchText);
         searchBox.setHint(Component.literal("Search " + provider.displayName() + " models..."));
@@ -670,7 +661,7 @@ public class BaritonePlusScreen extends Screen {
             searchBox.moveCursorToEnd(false);
         }
 
-        Button refreshBtn = Button.builder(Component.literal("↻"), btn -> {
+        Button refreshBtn = Button.builder(Component.literal("Reload"), btn -> {
             BaritonePlusClient.AI_AGENT.invalidateModelCache(provider);
             BaritonePlusClient.AI_AGENT.refreshModels(provider, () -> {
                 if (this.minecraft != null) {
@@ -678,7 +669,7 @@ public class BaritonePlusScreen extends Screen {
                 }
             });
             this.rebuildWidgets();
-        }).bounds(x + 256, y, 24, 20).build();
+        }).bounds(x + 240, y, 58, 20).build();
         refreshBtn.active = !loadingModels;
         this.addRenderableWidget(refreshBtn);
 
@@ -686,7 +677,7 @@ public class BaritonePlusScreen extends Screen {
             showModelPicker = false;
             refocusModelSearch = false;
             this.rebuildWidgets();
-        }).bounds(x + 284, y, 76, 20).build());
+        }).bounds(x + 302, y, 58, 20).build());
         y += ROW_HEIGHT;
 
         String query = modelSearchText.trim().toLowerCase(Locale.ROOT);
@@ -762,7 +753,7 @@ public class BaritonePlusScreen extends Screen {
     }
 
     private static String formatModelButtonLabel(String model) {
-        return model.length() > 24 ? model.substring(0, 21) + "..." : model;
+        return model.length() > 26 ? model.substring(0, 23) + "..." : model;
     }
 
     private static String formatThinkingTag(List<String> levels) {
