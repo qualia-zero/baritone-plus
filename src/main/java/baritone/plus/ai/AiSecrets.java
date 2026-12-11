@@ -24,8 +24,10 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -52,6 +54,10 @@ public class AiSecrets {
     private static final Gson GSON = new Gson();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Object LOCK = new Object();
+
+    private record CachedSecret(String key, String source) {}
+    private static final CachedSecret MISSING = new CachedSecret(null, "Missing");
+    private static final Map<AiProvider, CachedSecret> CACHE = new EnumMap<>(AiProvider.class);
 
     private static volatile Boolean osKeyringAvailable = null;
     private static volatile boolean legacyMigrated = false;
@@ -114,29 +120,46 @@ public class AiSecrets {
 
     // --- Multi-provider API ---
 
-    public static String getApiKey(AiProvider provider) {
-        if (provider == null) return null;
+    private static CachedSecret resolveCached(AiProvider provider) {
+        if (provider == null) return MISSING;
         String envKey = System.getenv(provider.envVar());
         if (envKey != null && !envKey.isBlank()) {
-            return envKey.trim();
+            return new CachedSecret(envKey.trim(), "Env (" + provider.envVar() + ")");
         }
         synchronized (LOCK) {
+            CachedSecret cached = CACHE.get(provider);
+            if (cached != null) {
+                return cached;
+            }
             migrateLegacySecretsIfNeeded();
             if (isOsKeyringAvailable()) {
                 String krKey = readFromOsKeyring(provider);
                 if (krKey != null && !krKey.isBlank()) {
-                    return krKey.trim();
+                    CachedSecret found = new CachedSecret(krKey.trim(), "OS Keyring");
+                    CACHE.put(provider, found);
+                    return found;
                 }
             }
             JsonObject vault = readVault();
-            if (vault.has(provider.id()) && !vault.get(provider.id()).isJsonNull()) {
-                String vKey = vault.get(provider.id()).getAsString().trim();
-                if (!vKey.isEmpty()) {
-                    return vKey;
+            for (AiProvider p : AiProvider.values()) {
+                if (vault.has(p.id()) && !vault.get(p.id()).isJsonNull()) {
+                    String vKey = vault.get(p.id()).getAsString().trim();
+                    if (!vKey.isEmpty()) {
+                        CACHE.putIfAbsent(p, new CachedSecret(vKey, "Encrypted Vault"));
+                    }
                 }
             }
-            return null;
+            CachedSecret resolved = CACHE.get(provider);
+            if (resolved == null) {
+                CACHE.put(provider, MISSING);
+                return MISSING;
+            }
+            return resolved;
         }
+    }
+
+    public static String getApiKey(AiProvider provider) {
+        return resolveCached(provider).key();
     }
 
     public static String saveApiKey(AiProvider provider, String key) {
@@ -150,11 +173,13 @@ public class AiSecrets {
             migrateLegacySecretsIfNeeded();
             if (isOsKeyringAvailable() && writeToOsKeyring(provider, trimmed)) {
                 removeFromVault(provider);
+                CACHE.put(provider, new CachedSecret(trimmed, "OS Keyring"));
                 return "OS Keyring";
             }
             JsonObject vault = readVault();
             vault.addProperty(provider.id(), trimmed);
             writeVault(vault);
+            CACHE.put(provider, new CachedSecret(trimmed, "Encrypted Vault"));
             return "Encrypted Vault";
         }
     }
@@ -167,36 +192,16 @@ public class AiSecrets {
                 clearFromOsKeyring(provider);
             }
             removeFromVault(provider);
+            CACHE.put(provider, MISSING);
         }
     }
 
     public static boolean hasApiKey(AiProvider provider) {
-        return getApiKey(provider) != null;
+        return resolveCached(provider).key() != null;
     }
 
     public static String getKeySource(AiProvider provider) {
-        if (provider == null) return "Missing";
-        String envKey = System.getenv(provider.envVar());
-        if (envKey != null && !envKey.isBlank()) {
-            return "Env (" + provider.envVar() + ")";
-        }
-        synchronized (LOCK) {
-            migrateLegacySecretsIfNeeded();
-            if (isOsKeyringAvailable()) {
-                String krKey = readFromOsKeyring(provider);
-                if (krKey != null && !krKey.isBlank()) {
-                    return "OS Keyring";
-                }
-            }
-            JsonObject vault = readVault();
-            if (vault.has(provider.id()) && !vault.get(provider.id()).isJsonNull()) {
-                String vKey = vault.get(provider.id()).getAsString().trim();
-                if (!vKey.isEmpty()) {
-                    return "Encrypted Vault";
-                }
-            }
-            return "Missing";
-        }
+        return resolveCached(provider).source();
     }
 
     public static String getMaskedKey(AiProvider provider) {
