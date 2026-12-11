@@ -2,6 +2,7 @@ package baritone.plus.command;
 
 import baritone.api.BaritoneAPI;
 import baritone.plus.BaritonePlusClient;
+import baritone.plus.ai.AiProvider;
 import baritone.plus.ai.AiSecrets;
 import baritone.plus.config.BaritonePlusConfig;
 import baritone.plus.task.CraftingTask;
@@ -124,6 +125,13 @@ public class BpCommand {
         map.put("ai.enabled", new ConfigEntry(
                 () -> String.valueOf(BaritonePlusConfig.get().aiBridge.enabled),
                 v -> BaritonePlusConfig.get().aiBridge.enabled = parseBool(v)));
+        map.put("ai.provider", new ConfigEntry(
+                () -> BaritonePlusConfig.get().aiBridge.provider.id(),
+                v -> {
+                    AiProvider next = AiProvider.fromString(v);
+                    BaritonePlusConfig.get().setAiProvider(next);
+                    BaritonePlusClient.AI_AGENT.resetMemory();
+                }));
         map.put("ai.model", new ConfigEntry(
                 () -> BaritonePlusConfig.get().aiBridge.model,
                 v -> {
@@ -289,20 +297,46 @@ public class BpCommand {
                 .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("ai")
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("on")
                                 .executes(ctx -> {
-                                    BaritonePlusConfig.get().aiBridge.enabled = true;
+                                    var ai = BaritonePlusConfig.get().aiBridge;
+                                    ai.enabled = true;
                                     BaritonePlusConfig.save();
-                                    send(ctx.getSource(), "§aOptional Gemini AI enabled (model: "
-                                            + BaritonePlusConfig.get().aiBridge.model + ").");
+                                    send(ctx.getSource(), "§aOptional " + ai.provider.displayName()
+                                            + " AI enabled (model: " + ai.model + ").");
                                     return 1;
                                 }))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("off")
                                 .executes(ctx -> {
-                                    BaritonePlusConfig.get().aiBridge.enabled = false;
+                                    var ai = BaritonePlusConfig.get().aiBridge;
+                                    ai.enabled = false;
                                     BaritonePlusClient.AI_AGENT.stop();
                                     BaritonePlusConfig.save();
-                                    send(ctx.getSource(), "§cOptional Gemini AI disabled.");
+                                    send(ctx.getSource(), "§cOptional " + ai.provider.displayName() + " AI disabled.");
                                     return 1;
                                 }))
+                        .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("provider")
+                                .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("provider", StringArgumentType.word())
+                                        .suggests((context, builder) -> {
+                                            String rem = builder.getRemaining().toLowerCase();
+                                            for (AiProvider p : AiProvider.values()) {
+                                                if (p.id().startsWith(rem)) builder.suggest(p.id());
+                                            }
+                                            return builder.buildFuture();
+                                        })
+                                        .executes(ctx -> {
+                                            String raw = StringArgumentType.getString(ctx, "provider");
+                                            try {
+                                                AiProvider next = AiProvider.fromString(raw);
+                                                BaritonePlusConfig.get().setAiProvider(next);
+                                                BaritonePlusClient.AI_AGENT.resetMemory();
+                                                send(ctx.getSource(), "§aSwitched AI provider to §f"
+                                                        + next.displayName() + " §7(model: §f"
+                                                        + BaritonePlusConfig.get().aiBridge.model + "§7)");
+                                                return 1;
+                                            } catch (IllegalArgumentException e) {
+                                                send(ctx.getSource(), "§c" + e.getMessage());
+                                                return 0;
+                                            }
+                                        })))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("ask")
                                 .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("prompt", StringArgumentType.greedyString())
                                         .executes(ctx -> {
@@ -311,34 +345,78 @@ public class BpCommand {
                                             return 1;
                                         })))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("key")
-                                .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("apiKey", StringArgumentType.word())
+                                .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("clear")
                                         .executes(ctx -> {
-                                            String key = StringArgumentType.getString(ctx, "apiKey");
-                                            AiSecrets.saveApiKey(key);
-                                            send(ctx.getSource(), "§aSaved Gemini API key to config/baritone-plus-secrets.txt.");
+                                            AiProvider p = BaritonePlusConfig.get().aiBridge.provider;
+                                            AiSecrets.clearApiKey(p);
+                                            send(ctx.getSource(), "§7Cleared stored " + p.displayName() + " API key.");
                                             return 1;
-                                        })))
+                                        })
+                                        .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("provider", StringArgumentType.word())
+                                                .suggests((context, builder) -> {
+                                                    String rem = builder.getRemaining().toLowerCase();
+                                                    for (AiProvider p : AiProvider.values()) {
+                                                        if (p.id().startsWith(rem)) builder.suggest(p.id());
+                                                    }
+                                                    return builder.buildFuture();
+                                                })
+                                                .executes(ctx -> {
+                                                    try {
+                                                        AiProvider p = AiProvider.fromString(StringArgumentType.getString(ctx, "provider"));
+                                                        AiSecrets.clearApiKey(p);
+                                                        send(ctx.getSource(), "§7Cleared stored " + p.displayName() + " API key.");
+                                                        return 1;
+                                                    } catch (IllegalArgumentException e) {
+                                                        send(ctx.getSource(), "§c" + e.getMessage());
+                                                        return 0;
+                                                    }
+                                                })))
+                                .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("providerOrKey", StringArgumentType.word())
+                                        .executes(ctx -> {
+                                            String key = StringArgumentType.getString(ctx, "providerOrKey");
+                                            AiProvider p = BaritonePlusConfig.get().aiBridge.provider;
+                                            String storage = AiSecrets.saveApiKey(p, key);
+                                            send(ctx.getSource(), "§aSaved " + p.displayName() + " API key (" + storage + "). "
+                                                    + "§7Tip: use /bp gui or " + p.envVar() + " to avoid chat history.");
+                                            return 1;
+                                        })
+                                        .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("apiKey", StringArgumentType.word())
+                                                .executes(ctx -> {
+                                                    String rawProvider = StringArgumentType.getString(ctx, "providerOrKey");
+                                                    String key = StringArgumentType.getString(ctx, "apiKey");
+                                                    try {
+                                                        AiProvider p = AiProvider.fromString(rawProvider);
+                                                        String storage = AiSecrets.saveApiKey(p, key);
+                                                        send(ctx.getSource(), "§aSaved " + p.displayName() + " API key (" + storage + "). "
+                                                                + "§7Tip: use /bp gui or " + p.envVar() + " to avoid chat history.");
+                                                        return 1;
+                                                    } catch (IllegalArgumentException e) {
+                                                        send(ctx.getSource(), "§c" + e.getMessage());
+                                                        return 0;
+                                                    }
+                                                }))))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("model")
                                 .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("model", StringArgumentType.word())
                                         .suggests((context, builder) -> {
-                                            String[] models = {"gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-neon"};
+                                            String[] models = BaritonePlusConfig.get().aiBridge.provider.suggestedModels();
                                             String rem = builder.getRemaining().toLowerCase();
                                             for (String m : models) {
-                                                if (m.startsWith(rem)) builder.suggest(m);
+                                                if (m.toLowerCase().startsWith(rem)) builder.suggest(m);
                                             }
                                             return builder.buildFuture();
                                         })
                                         .executes(ctx -> {
                                             String model = StringArgumentType.getString(ctx, "model");
-                                            BaritonePlusConfig.get().aiBridge.model = model;
+                                            var ai = BaritonePlusConfig.get().aiBridge;
+                                            ai.model = model;
                                             BaritonePlusConfig.save();
-                                            send(ctx.getSource(), "§aSet Gemini model to §f" + model);
+                                            send(ctx.getSource(), "§aSet " + ai.provider.displayName() + " model to §f" + model);
                                             return 1;
                                         })))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("reset")
                                 .executes(ctx -> {
                                     BaritonePlusClient.AI_AGENT.resetMemory();
-                                    send(ctx.getSource(), "§7Reset Gemini conversation memory.");
+                                    send(ctx.getSource(), "§7Reset AI conversation memory.");
                                     return 1;
                                 }))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("thinking")
@@ -355,9 +433,10 @@ public class BpCommand {
                                             String raw = StringArgumentType.getString(ctx, "level");
                                             try {
                                                 var level = BaritonePlusConfig.ThinkingLevel.valueOf(raw.trim().toUpperCase());
-                                                BaritonePlusConfig.get().aiBridge.thinkingLevel = level;
+                                                var ai = BaritonePlusConfig.get().aiBridge;
+                                                ai.thinkingLevel = level;
                                                 BaritonePlusConfig.save();
-                                                send(ctx.getSource(), "§aSet Gemini thinking level to §f" + level.name());
+                                                send(ctx.getSource(), "§aSet " + ai.provider.displayName() + " thinking level to §f" + level.name());
                                                 return 1;
                                             } catch (IllegalArgumentException e) {
                                                 send(ctx.getSource(), "§cInvalid level. Use: default, minimal, low, medium, high");
@@ -367,10 +446,17 @@ public class BpCommand {
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("status")
                                 .executes(ctx -> {
                                     var ai = BaritonePlusConfig.get().aiBridge;
+                                    AiProvider p = ai.provider;
+                                    String source = AiSecrets.getKeySource(p);
+                                    String masked = AiSecrets.getMaskedKey(p);
+                                    String keyInfo = "Missing".equals(source)
+                                            ? "§cMissing"
+                                            : "§a" + source + " §7(" + masked + ")";
                                     send(ctx.getSource(), "§7AI: " + (ai.enabled ? "§aON" : "§cOFF")
+                                            + " §7| Provider: §f" + p.displayName()
                                             + " §7| Model: §f" + ai.model
                                             + " §7| Thinking: §f" + ai.thinkingLevel.name()
-                                            + " §7| Key: " + (AiSecrets.hasApiKey() ? "§aConfigured" : "§cMissing"));
+                                            + " §7| Key: " + keyInfo);
                                     return 1;
                                 })))
                 .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("config")
