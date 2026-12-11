@@ -7,9 +7,7 @@ import baritone.plus.combat.RotationManager;
 import baritone.plus.config.BaritonePlusConfig;
 import baritone.plus.util.AutoCrafter;
 import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.core.BlockPos;
@@ -29,12 +27,13 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Optional Gemini-powered atomic orchestrator embedded directly in Baritone+.
+ * Optional multi-provider (Gemini / Claude) atomic orchestrator embedded directly in Baritone+.
  * Uses pure atomic primitives with tick-paced GUI/inventory operations and
  * debounced Baritone completion checks to prevent server/client desyncs.
  */
@@ -90,31 +89,31 @@ public class AiAgentManager {
     private static final String ALL_LOGS =
             "oak_log birch_log spruce_log jungle_log acacia_log dark_oak_log mangrove_log cherry_log";
 
-    private static final JsonArray TOOLS = buildTools();
+    private static final List<AiClient.ToolDefinition> TOOLS = buildTools();
     private static final int ACTION_TIMEOUT_TICKS = 2400; // 2 minutes at 20 TPS
     private static final int IDLE_DEBOUNCE_TICKS = 20;    // 1 second of continuous idle
     private static final int MAX_CONSECUTIVE_ERROR_TURNS = 4;
 
-    private final GeminiClient geminiClient = new GeminiClient();
-    private volatile String lastInteractionId = null;
+    private final Map<AiProvider, AiClient> clients = buildClients();
     private volatile State state = State.IDLE;
     private volatile long runGeneration = 0L;
     private volatile CompletableFuture<?> activeRequest = null;
 
+    private AiClient activeClient = null;
     private String activeApiKey = null;
     private int consecutiveErrorTurns = 0;
     private long lastChatSentMs = 0L;
 
     // Pending long-running Baritone action state
-    private GeminiClient.FunctionCall pendingActionCall = null;
+    private AiClient.ToolCall pendingActionCall = null;
     private String pendingActionSummary = null;
-    private JsonArray pendingResults = null;
+    private List<AiClient.ToolResult> pendingResults = null;
     private int actionGraceTicks = 0;
     private int actionWaitTicks = 0;
     private int consecutiveIdleTicks = 0;
 
     // Tick-paced craft_grid state
-    private GeminiClient.FunctionCall pendingCraftCall = null;
+    private AiClient.ToolCall pendingCraftCall = null;
     private List<String> craftPattern = List.of();
     private int craftTotalBatches = 0;
     private int craftCompletedBatches = 0;
@@ -122,16 +121,31 @@ public class AiAgentManager {
     private int craftDelayTicks = 0;
     private CraftPhase craftPhase = CraftPhase.OPEN_WAIT;
 
+    private static Map<AiProvider, AiClient> buildClients() {
+        EnumMap<AiProvider, AiClient> map = new EnumMap<>(AiProvider.class);
+        map.put(AiProvider.GEMINI, new GeminiClient());
+        map.put(AiProvider.CLAUDE, new ClaudeClient());
+        return map;
+    }
+
+    private AiClient getConfiguredClient() {
+        AiProvider provider = BaritonePlusConfig.get().aiBridge.provider;
+        if (provider == null) provider = AiProvider.GEMINI;
+        return clients.get(provider);
+    }
+
     public boolean isRunning() {
         return state != State.IDLE;
     }
 
     public boolean hasMemory() {
-        return lastInteractionId != null && !lastInteractionId.isBlank();
+        return getConfiguredClient().hasMemory();
     }
 
     public void resetMemory() {
-        lastInteractionId = null;
+        for (AiClient c : clients.values()) {
+            c.resetMemory();
+        }
         clearRunState();
     }
 
@@ -147,6 +161,7 @@ public class AiAgentManager {
             req.cancel(true);
         }
         state = State.IDLE;
+        activeClient = null;
         activeApiKey = null;
         consecutiveErrorTurns = 0;
         pendingActionCall = null;
@@ -170,9 +185,11 @@ public class AiAgentManager {
             AutoCrafter.log(client, "§eAI is disabled. Enable it via /bp ai on or in the AI (Opt.) tab.");
             return;
         }
-        String apiKey = AiSecrets.getApiKey();
+        AiProvider provider = cfg.aiBridge.provider != null ? cfg.aiBridge.provider : AiProvider.GEMINI;
+        String apiKey = AiSecrets.getApiKey(provider);
         if (apiKey == null) {
-            AutoCrafter.log(client, "§cNo Gemini API key found. Set GEMINI_API_KEY or run /bp ai key <key>.");
+            AutoCrafter.log(client, "§cNo " + provider.displayName() + " API key found. Set "
+                    + provider.envVar() + ", paste it in /bp gui (AI tab), or run /bp ai key <key>.");
             return;
         }
         if (state != State.IDLE) {
@@ -182,13 +199,14 @@ public class AiAgentManager {
 
         runGeneration++;
         state = State.WAITING_API;
+        activeClient = clients.get(provider);
         activeApiKey = apiKey;
         consecutiveErrorTurns = 0;
         JsonObject gameState = GameStateCollector.collect(client);
-        AutoCrafter.log(client, "§d[AI] §7Thinking (" + cfg.aiBridge.model + ")...");
+        AutoCrafter.log(client, "§d[AI] §7Thinking (" + provider.displayName() + " / " + cfg.aiBridge.model + ")...");
 
         String fullInput = prompt + "\n\n[Live Game State]\n" + gameState;
-        sendTurn(client, apiKey, new JsonPrimitive(fullInput));
+        sendUserTurn(client, apiKey, fullInput);
     }
 
     public void tick(Minecraft client) {
@@ -250,13 +268,16 @@ public class AiAgentManager {
         resultPayload.addProperty("action", pendingActionSummary != null ? pendingActionSummary : "");
         resultPayload.add("state", GameStateCollector.collect(client));
 
-        JsonObject fnResult = new JsonObject();
-        fnResult.addProperty("type", "function_result");
-        fnResult.addProperty("call_id", pendingActionCall.id());
-        fnResult.addProperty("name", pendingActionCall.name());
-        fnResult.addProperty("result", resultPayload.toString());
+        AiClient.ToolResult fnResult = new AiClient.ToolResult(
+                pendingActionCall.id(),
+                pendingActionCall.name(),
+                resultPayload.toString(),
+                false
+        );
 
-        JsonArray toSend = pendingResults != null ? pendingResults : new JsonArray();
+        List<AiClient.ToolResult> toSend = pendingResults != null
+                ? new ArrayList<>(pendingResults)
+                : new ArrayList<>();
         toSend.add(fnResult);
 
         String key = activeApiKey;
@@ -268,7 +289,7 @@ public class AiAgentManager {
         consecutiveIdleTicks = 0;
         state = State.WAITING_API;
 
-        sendTurn(client, key, toSend);
+        sendToolResultsTurn(client, key, toSend);
     }
 
     private void tickWaitingCraft(Minecraft client) {
@@ -356,11 +377,12 @@ public class AiAgentManager {
                 res.addProperty("craftedBatches", craftCompletedBatches);
                 res.add("state", GameStateCollector.collect(client));
 
-                JsonObject fnResult = new JsonObject();
-                fnResult.addProperty("type", "function_result");
-                fnResult.addProperty("call_id", pendingCraftCall.id());
-                fnResult.addProperty("name", pendingCraftCall.name());
-                fnResult.addProperty("result", res.toString());
+                AiClient.ToolResult fnResult = new AiClient.ToolResult(
+                        pendingCraftCall.id(),
+                        pendingCraftCall.name(),
+                        res.toString(),
+                        false
+                );
 
                 finishCraftAndContinue(client, fnResult);
             }
@@ -369,11 +391,14 @@ public class AiAgentManager {
 
     private void finishCraftWithError(Minecraft client, String error) {
         AutoCrafter.log(client, "§c[AI] craft_grid failed: " + error);
-        finishCraftAndContinue(client, errorResult(pendingCraftCall, error));
+        finishCraftAndContinue(client, new AiClient.ToolResult(
+                pendingCraftCall.id(), pendingCraftCall.name(), error, true));
     }
 
-    private void finishCraftAndContinue(Minecraft client, JsonObject fnResult) {
-        JsonArray toSend = pendingResults != null ? pendingResults : new JsonArray();
+    private void finishCraftAndContinue(Minecraft client, AiClient.ToolResult fnResult) {
+        List<AiClient.ToolResult> toSend = pendingResults != null
+                ? new ArrayList<>(pendingResults)
+                : new ArrayList<>();
         toSend.add(fnResult);
 
         String key = activeApiKey;
@@ -381,24 +406,38 @@ public class AiAgentManager {
         pendingResults = null;
         craftPattern = List.of();
         state = State.WAITING_API;
-        sendTurn(client, key, toSend);
+        sendToolResultsTurn(client, key, toSend);
     }
 
-    private void sendTurn(Minecraft client, String apiKey, JsonElement input) {
+    private void sendUserTurn(Minecraft client, String apiKey, String prompt) {
         BaritonePlusConfig cfg = BaritonePlusConfig.get();
+        AiClient ai = activeClient != null ? activeClient : getConfiguredClient();
         final long gen = runGeneration;
-        activeRequest = geminiClient.createInteraction(
+        activeRequest = ai.sendUserMessage(
                 apiKey,
                 cfg.aiBridge.model,
                 cfg.aiBridge.thinkingLevel,
                 SYSTEM_INSTRUCTION,
-                input,
-                lastInteractionId,
+                prompt,
                 TOOLS
         ).thenAccept(resp -> client.execute(() -> handleResponse(client, apiKey, gen, resp)));
     }
 
-    private void handleResponse(Minecraft client, String apiKey, long gen, GeminiClient.InteractionResponse resp) {
+    private void sendToolResultsTurn(Minecraft client, String apiKey, List<AiClient.ToolResult> results) {
+        BaritonePlusConfig cfg = BaritonePlusConfig.get();
+        AiClient ai = activeClient != null ? activeClient : getConfiguredClient();
+        final long gen = runGeneration;
+        activeRequest = ai.sendToolResults(
+                apiKey,
+                cfg.aiBridge.model,
+                cfg.aiBridge.thinkingLevel,
+                SYSTEM_INSTRUCTION,
+                results,
+                TOOLS
+        ).thenAccept(resp -> client.execute(() -> handleResponse(client, apiKey, gen, resp)));
+    }
+
+    private void handleResponse(Minecraft client, String apiKey, long gen, AiClient.TurnResponse resp) {
         if (gen != runGeneration || state != State.WAITING_API) {
             return;
         }
@@ -414,35 +453,31 @@ public class AiAgentManager {
             return;
         }
 
-        if (resp.id() != null && !resp.id().isBlank()) {
-            lastInteractionId = resp.id();
-        }
-
         if (resp.outputText() != null && !resp.outputText().isBlank()) {
             AutoCrafter.log(client, "§d[AI] §f" + resp.outputText());
         }
 
-        List<GeminiClient.FunctionCall> calls = resp.functionCalls();
+        List<AiClient.ToolCall> calls = resp.toolCalls();
         if (calls.isEmpty()) {
             stopBaritoneIfBusy();
             clearRunState();
             return;
         }
 
-        JsonArray syncResults = new JsonArray();
-        GeminiClient.FunctionCall longRunningCall = null;
+        List<AiClient.ToolResult> syncResults = new ArrayList<>();
+        AiClient.ToolCall longRunningCall = null;
         String longRunningSummary = null;
-        GeminiClient.FunctionCall craftCall = null;
+        AiClient.ToolCall craftCall = null;
         boolean hadAnySuccess = false;
 
-        for (GeminiClient.FunctionCall fc : calls) {
+        for (AiClient.ToolCall fc : calls) {
             if (longRunningCall == null && craftCall == null && isLongRunningCall(fc)) {
                 try {
                     longRunningSummary = startBaritoneCommand(client, fc.arguments());
                     longRunningCall = fc;
                     hadAnySuccess = true;
                 } catch (Exception e) {
-                    syncResults.add(errorResult(fc, "Tool error: " + e.getMessage()));
+                    syncResults.add(new AiClient.ToolResult(fc.id(), fc.name(), "Tool error: " + e.getMessage(), true));
                 }
             } else if (longRunningCall == null && craftCall == null && "craft_grid".equals(fc.name())) {
                 try {
@@ -451,11 +486,11 @@ public class AiAgentManager {
                     hadAnySuccess = true;
                 } catch (Exception e) {
                     AutoCrafter.log(client, "§c[AI] craft_grid: " + e.getMessage());
-                    syncResults.add(errorResult(fc, "Tool error: " + e.getMessage()));
+                    syncResults.add(new AiClient.ToolResult(fc.id(), fc.name(), "Tool error: " + e.getMessage(), true));
                 }
             } else {
-                JsonObject toolRes = executeSyncTool(client, fc);
-                if (!toolRes.has("is_error") || !toolRes.get("is_error").getAsBoolean()) {
+                AiClient.ToolResult toolRes = executeSyncTool(client, fc);
+                if (!toolRes.isError()) {
                     hadAnySuccess = true;
                 }
                 syncResults.add(toolRes);
@@ -489,11 +524,11 @@ public class AiAgentManager {
             this.consecutiveIdleTicks = 0;
             this.state = State.WAITING_ACTION;
         } else {
-            sendTurn(client, apiKey, syncResults);
+            sendToolResultsTurn(client, apiKey, syncResults);
         }
     }
 
-    private void startTickPacedCraft(Minecraft client, GeminiClient.FunctionCall fc) {
+    private void startTickPacedCraft(Minecraft client, AiClient.ToolCall fc) {
         if (client.player == null || client.gameMode == null) {
             throw new IllegalStateException("Player is not in game.");
         }
@@ -562,7 +597,7 @@ public class AiAgentManager {
         AutoCrafter.log(client, "§d[AI] §7Crafting (" + (is3x3 ? "3x3" : "2x2") + ", " + craftTotalBatches + "x)...");
     }
 
-    private boolean isLongRunningCall(GeminiClient.FunctionCall fc) {
+    private boolean isLongRunningCall(AiClient.ToolCall fc) {
         if (!"baritone_command".equals(fc.name())) {
             return false;
         }
@@ -651,51 +686,40 @@ public class AiAgentManager {
         }
     }
 
-    private JsonObject executeSyncTool(Minecraft client, GeminiClient.FunctionCall fc) {
-        JsonObject resultObj = new JsonObject();
-        resultObj.addProperty("type", "function_result");
-        resultObj.addProperty("call_id", fc.id());
-        resultObj.addProperty("name", fc.name());
-
+    private AiClient.ToolResult executeSyncTool(Minecraft client, AiClient.ToolCall fc) {
         try {
-            String output = switch (fc.name()) {
-                case "get_game_state" -> GameStateCollector.collect(client).toString();
-                case "baritone_command" -> startBaritoneCommand(client, fc.arguments());
-                case "place_block" -> toolPlaceBlock(client, fc.arguments());
-                case "equip_item" -> toolEquipItem(client, fc.arguments());
-                case "set_combat_defense" -> toolSetCombatDefense(client, fc.arguments());
-                case "interact_nearby" -> toolInteractNearby(client, fc.arguments());
-                case "click_gui_slot" -> toolClickGuiSlot(client, fc.arguments());
-                case "close_gui" -> toolCloseGui(client);
-                case "send_chat" -> toolSendChat(client, fc.arguments());
+            return switch (fc.name()) {
+                case "get_game_state" -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), GameStateCollector.collect(client).toString(), false);
+                case "baritone_command" -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), startBaritoneCommand(client, fc.arguments()), false);
+                case "place_block" -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), toolPlaceBlock(client, fc.arguments()), false);
+                case "equip_item" -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), toolEquipItem(client, fc.arguments()), false);
+                case "set_combat_defense" -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), toolSetCombatDefense(client, fc.arguments()), false);
+                case "interact_nearby" -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), toolInteractNearby(client, fc.arguments()), false);
+                case "click_gui_slot" -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), toolClickGuiSlot(client, fc.arguments()), false);
+                case "close_gui" -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), toolCloseGui(client), false);
+                case "send_chat" -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), toolSendChat(client, fc.arguments()), false);
                 case "stop_all" -> {
                     BaritonePlusClient.TASK_MANAGER.cancelTask();
                     stopBaritoneIfBusy();
-                    yield "Stopped all Baritone+ tasks and Baritone.";
+                    yield new AiClient.ToolResult(
+                            fc.id(), fc.name(), "Stopped all Baritone+ tasks and Baritone.", false);
                 }
-                default -> {
-                    resultObj.addProperty("is_error", true);
-                    yield "Unknown tool: " + fc.name();
-                }
+                default -> new AiClient.ToolResult(
+                        fc.id(), fc.name(), "Unknown tool: " + fc.name(), true);
             };
-            resultObj.addProperty("result", output);
         } catch (Exception e) {
             AutoCrafter.log(client, "§c[AI] " + fc.name() + ": " + e.getMessage());
-            resultObj.addProperty("is_error", true);
-            resultObj.addProperty("result", "Tool error: " + e.getMessage());
+            return new AiClient.ToolResult(fc.id(), fc.name(), "Tool error: " + e.getMessage(), true);
         }
-
-        return resultObj;
-    }
-
-    private JsonObject errorResult(GeminiClient.FunctionCall fc, String message) {
-        JsonObject err = new JsonObject();
-        err.addProperty("type", "function_result");
-        err.addProperty("call_id", fc.id());
-        err.addProperty("name", fc.name());
-        err.addProperty("is_error", true);
-        err.addProperty("result", message);
-        return err;
     }
 
     private String toolPlaceBlock(Minecraft client, JsonObject args) {
@@ -1026,15 +1050,17 @@ public class AiAgentManager {
                 : null;
     }
 
-    private static JsonArray buildTools() {
-        JsonArray tools = new JsonArray();
-        tools.add(tool("get_game_state",
+    private static List<AiClient.ToolDefinition> buildTools() {
+        List<AiClient.ToolDefinition> tools = new ArrayList<>();
+        tools.add(new AiClient.ToolDefinition(
+                "get_game_state",
                 "Reads current player position, health, inventory, nearby entities, recent chat, scoreboard, and open GUI slots.",
                 new JsonObject(), List.of()));
 
         JsonObject baritoneProps = new JsonObject();
         baritoneProps.add("command", prop("string", "Baritone command without #, e.g. 'mine 8 stone deepslate', 'mine 4 diamond_ore deepslate_diamond_ore', 'goto 100 64 -200', 'stop'"));
-        tools.add(tool("baritone_command",
+        tools.add(new AiClient.ToolDefinition(
+                "baritone_command",
                 "Executes a Baritone command and waits until it finishes (except stop/pause), then returns the updated game state.",
                 baritoneProps, List.of("command")));
 
@@ -1045,20 +1071,23 @@ public class AiAgentManager {
         slotsProp.addProperty("description", "Map of slot number ('1'..'4' or '1'..'9') to item name, e.g. {'1':'oak_log'} for planks, {'1':'oak_planks','3':'oak_planks'} for sticks, {'1':'oak_planks','2':'oak_planks','3':'oak_planks','5':'stick','8':'stick'} for wooden_pickaxe");
         gridProps.add("slots", slotsProp);
         gridProps.add("count", prop("integer", "Number of craft batches to execute (1-64, default 1)"));
-        tools.add(tool("craft_grid",
+        tools.add(new AiClient.ToolDefinition(
+                "craft_grid",
                 "Crafts any 2x2 or 3x3 recipe directly in the crafting grid (tick-paced to prevent desyncs) and returns the updated game state.",
                 gridProps, List.of("grid_size", "slots")));
 
         JsonObject placeProps = new JsonObject();
         placeProps.add("item", prop("string", "Block item name in inventory, e.g. 'crafting_table', 'furnace', 'chest'"));
-        tools.add(tool("place_block",
+        tools.add(new AiClient.ToolDefinition(
+                "place_block",
                 "Places a block from inventory onto a nearby solid surface.",
                 placeProps, List.of("item")));
 
         JsonObject equipProps = new JsonObject();
         equipProps.add("item", prop("string", "Item name in inventory, e.g. 'iron_pickaxe', 'shield', 'iron_chestplate'"));
         equipProps.add("slot", prop("string", "'mainhand', 'offhand', or 'armor'"));
-        tools.add(tool("equip_item",
+        tools.add(new AiClient.ToolDefinition(
+                "equip_item",
                 "Equips an item from inventory to mainhand, offhand, or armor slot.",
                 equipProps, List.of("item")));
 
@@ -1068,14 +1097,16 @@ public class AiAgentManager {
         combatProps.add("auto_eat", prop("boolean", "Enable/disable standalone Auto-Eat"));
         combatProps.add("target_hostiles", prop("boolean", "Attack nearby hostile monsters"));
         combatProps.add("target_players", prop("boolean", "Attack nearby players"));
-        tools.add(tool("set_combat_defense",
+        tools.add(new AiClient.ToolDefinition(
+                "set_combat_defense",
                 "Toggles persistent combat, Auto-Shield, and Auto-Eat settings (remain active between tasks).",
                 combatProps, List.of()));
 
         JsonObject interactProps = new JsonObject();
         interactProps.add("target_type", prop("string", "'block' or 'entity'"));
         interactProps.add("query", prop("string", "Partial block or entity name, e.g. 'chest', 'villager', 'crafting_table'"));
-        tools.add(tool("interact_nearby",
+        tools.add(new AiClient.ToolDefinition(
+                "interact_nearby",
                 "Right-clicks the nearest matching block or entity within 4.5 blocks (e.g. open crafting_table/furnace/chest or talk to NPC).",
                 interactProps, List.of("target_type", "query")));
 
@@ -1083,43 +1114,29 @@ public class AiAgentManager {
         guiProps.add("slot", prop("integer", "Container slot index"));
         guiProps.add("button", prop("integer", "Mouse button (0=left, 1=right)"));
         guiProps.add("quick_move", prop("boolean", "True for shift-click quick move"));
-        tools.add(tool("click_gui_slot",
+        tools.add(new AiClient.ToolDefinition(
+                "click_gui_slot",
                 "Clicks a slot in the currently open chest, furnace, or server GUI menu.",
                 guiProps, List.of("slot")));
 
-        tools.add(tool("close_gui",
+        tools.add(new AiClient.ToolDefinition(
+                "close_gui",
                 "Closes the currently open chest, crafting table, or server GUI menu.",
                 new JsonObject(), List.of()));
 
         JsonObject chatProps = new JsonObject();
         chatProps.add("message", prop("string", "Chat message or /command to send"));
-        tools.add(tool("send_chat",
+        tools.add(new AiClient.ToolDefinition(
+                "send_chat",
                 "Sends a chat message or /command if allowChatSend is enabled.",
                 chatProps, List.of("message")));
 
-        tools.add(tool("stop_all",
+        tools.add(new AiClient.ToolDefinition(
+                "stop_all",
                 "Cancels all active Baritone+ tasks and stops Baritone.",
                 new JsonObject(), List.of()));
 
-        return tools;
-    }
-
-    private static JsonObject tool(String name, String description, JsonObject properties, List<String> required) {
-        JsonObject fn = new JsonObject();
-        fn.addProperty("type", "function");
-        fn.addProperty("name", name);
-        fn.addProperty("description", description);
-
-        JsonObject params = new JsonObject();
-        params.addProperty("type", "object");
-        params.add("properties", properties);
-        if (!required.isEmpty()) {
-            JsonArray req = new JsonArray();
-            required.forEach(req::add);
-            params.add("required", req);
-        }
-        fn.add("parameters", params);
-        return fn;
+        return List.copyOf(tools);
     }
 
     private static JsonObject prop(String type, String description) {

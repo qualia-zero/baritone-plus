@@ -4,6 +4,7 @@ import baritone.api.BaritoneAPI;
 import baritone.api.Settings;
 import baritone.api.utils.SettingsUtil;
 import baritone.plus.BaritonePlusClient;
+import baritone.plus.ai.AiProvider;
 import baritone.plus.ai.AiSecrets;
 import baritone.plus.config.BaritonePlusConfig;
 import baritone.plus.task.CraftingTask;
@@ -70,6 +71,7 @@ public class BaritonePlusScreen extends Screen {
     private String followText = "";
     private String rawCmdText = "";
     private String aiPromptText = "";
+    private String aiKeyInputText = "";
 
     // Persisted Baritone tab state
     private boolean showModifiedBaritoneOnly = false;
@@ -111,6 +113,7 @@ public class BaritonePlusScreen extends Screen {
             String label = (tab == activeTab) ? "§b[" + tab.label + "]" : tab.label;
             Button tabBtn = Button.builder(Component.literal(label), btn -> {
                 this.activeTab = tab;
+                this.aiKeyInputText = "";
                 this.rebuildWidgets();
             }).bounds(tabStartX + i * (tabWidth + tabGap), tabY, tabWidth, 20).build();
             this.addRenderableWidget(tabBtn);
@@ -443,18 +446,38 @@ public class BaritonePlusScreen extends Screen {
 
     private void buildAiTab(int centerX, int y, BaritonePlusConfig cfg) {
         int x = centerX - CONTROL_WIDTH / 2;
-        int halfWidth = (CONTROL_WIDTH - 8) / 2;
+        AiProvider provider = cfg.aiBridge.provider != null ? cfg.aiBridge.provider : AiProvider.GEMINI;
+        int colW = 116;
+        int colGap = 6;
 
-        // Row 1: AI Enabled | Model Cycle
-        addToggleRow(x, y, halfWidth, "AI Enabled",
+        // Row 1: AI Enabled | Provider | Thinking Level
+        addToggleRow(x, y, colW, "AI",
                 () -> cfg.aiBridge.enabled,
                 val -> {
                     cfg.aiBridge.enabled = val;
                     if (!val) BaritonePlusClient.AI_AGENT.stop();
                 });
 
-        String[] models = {"gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-neon"};
-        addActionRow(x + halfWidth + 8, y, halfWidth, "Model: " + cfg.aiBridge.model, () -> {
+        addActionRow(x + colW + colGap, y, colW, "Provider: " + provider.displayName(), () -> {
+            AiProvider[] providers = AiProvider.values();
+            AiProvider next = providers[(provider.ordinal() + 1) % providers.length];
+            cfg.setAiProvider(next);
+            BaritonePlusClient.AI_AGENT.resetMemory();
+            aiKeyInputText = "";
+            this.rebuildWidgets();
+        });
+
+        addActionRow(x + (colW + colGap) * 2, y, colW, "Thinking: " + cfg.aiBridge.thinkingLevel.name(), () -> {
+            var levels = BaritonePlusConfig.ThinkingLevel.values();
+            cfg.aiBridge.thinkingLevel = levels[(cfg.aiBridge.thinkingLevel.ordinal() + 1) % levels.length];
+            BaritonePlusConfig.save();
+            this.rebuildWidgets();
+        });
+        y += ROW_HEIGHT;
+
+        // Row 2: Model Cycle | Live AI Status / Stop
+        String[] models = provider.suggestedModels();
+        addActionRow(x, y, 240, "Model: " + cfg.aiBridge.model, () -> {
             int idx = 0;
             for (int i = 0; i < models.length; i++) {
                 if (models[i].equals(cfg.aiBridge.model)) {
@@ -466,61 +489,85 @@ public class BaritonePlusScreen extends Screen {
             BaritonePlusConfig.save();
             this.rebuildWidgets();
         });
-        y += ROW_HEIGHT;
-
-        // Row 2: Ask Gemini prompt + button
-        y = addCommandInputRow(x, y, "Ask Gemini", "Ask Gemini (e.g. craft an iron pickaxe)",
-                aiPromptText, s -> aiPromptText = s, "Ask AI",
-                val -> BaritonePlusClient.AI_AGENT.ask(this.minecraft, val));
-
-        // Row 3: Thinking Level | Live AI Status / Stop
-        addActionRow(x, y, halfWidth, "Thinking: " + cfg.aiBridge.thinkingLevel.name(), () -> {
-            var levels = BaritonePlusConfig.ThinkingLevel.values();
-            cfg.aiBridge.thinkingLevel = levels[(cfg.aiBridge.thinkingLevel.ordinal() + 1) % levels.length];
-            BaritonePlusConfig.save();
-            this.rebuildWidgets();
-        });
         if (BaritonePlusClient.AI_AGENT.isRunning()) {
-            addActionRow(x + halfWidth + 8, y, halfWidth, "§cStop AI (Running)", () -> {
+            addActionRow(x + 246, y, 114, "§cStop AI (Running)", () -> {
                 BaritonePlusClient.AI_AGENT.stop();
                 this.rebuildWidgets();
             });
         } else {
             Button idleBtn = Button.builder(Component.literal("AI Status: §7Idle"), btn -> {})
-                    .bounds(x + halfWidth + 8, y, halfWidth, 20).build();
+                    .bounds(x + 246, y, 114, 20).build();
             idleBtn.active = false;
             this.addRenderableWidget(idleBtn);
         }
         y += ROW_HEIGHT;
 
-        // Row 4: Allow Chat Send | Allow GUI Interaction
-        addToggleRow(x, y, halfWidth, "Allow AI Chat Send",
-                () -> cfg.aiBridge.allowChatSend,
-                val -> cfg.aiBridge.allowChatSend = val);
-        addToggleRow(x + halfWidth + 8, y, halfWidth, "Allow AI GUI Clicks",
-                () -> cfg.aiBridge.allowGuiInteraction,
-                val -> cfg.aiBridge.allowGuiInteraction = val);
+        // Row 3: Ask AI prompt + button
+        y = addCommandInputRow(x, y, "Ask " + provider.displayName(),
+                "Ask " + provider.displayName() + " (e.g. craft an iron pickaxe)",
+                aiPromptText, s -> aiPromptText = s, "Ask AI",
+                val -> BaritonePlusClient.AI_AGENT.ask(this.minecraft, val));
+
+        // Row 4: Secure API Key input (bypasses chat history) + Save Key + Clear
+        EditBox keyBox = new EditBox(this.font, x, y, 212, 20, Component.literal("API Key"));
+        keyBox.setMaxLength(256);
+        keyBox.setValue(aiKeyInputText);
+        keyBox.setHint(Component.literal("Paste " + provider.displayName() + " API key..."));
+        keyBox.setResponder(s -> aiKeyInputText = s);
+        this.addRenderableWidget(keyBox);
+
+        this.addRenderableWidget(Button.builder(Component.literal("Save Key"), btn -> {
+            String entered = aiKeyInputText.trim();
+            if (!entered.isEmpty()) {
+                String storage = AiSecrets.saveApiKey(provider, entered);
+                aiKeyInputText = "";
+                if (this.minecraft != null) {
+                    AutoCrafter.log(this.minecraft, "Saved " + provider.displayName() + " API key (" + storage + ").");
+                }
+                this.rebuildWidgets();
+            }
+        }).bounds(x + 216, y, 70, 20).build());
+
+        this.addRenderableWidget(Button.builder(Component.literal("Clear"), btn -> {
+            AiSecrets.clearApiKey(provider);
+            aiKeyInputText = "";
+            if (this.minecraft != null) {
+                AutoCrafter.log(this.minecraft, "Cleared stored " + provider.displayName() + " API key.");
+            }
+            this.rebuildWidgets();
+        }).bounds(x + 290, y, 70, 20).build());
         y += ROW_HEIGHT;
 
-        // Row 5: Allow Combat Override | Reset Memory
-        addToggleRow(x, y, halfWidth, "Allow Combat Override",
+        // Row 5: Allow Chat Send | Allow GUI Clicks | Allow Combat Override
+        addToggleRow(x, y, colW, "Chat Send",
+                () -> cfg.aiBridge.allowChatSend,
+                val -> cfg.aiBridge.allowChatSend = val);
+        addToggleRow(x + colW + colGap, y, colW, "GUI Clicks",
+                () -> cfg.aiBridge.allowGuiInteraction,
+                val -> cfg.aiBridge.allowGuiInteraction = val);
+        addToggleRow(x + (colW + colGap) * 2, y, colW, "Combat",
                 () -> cfg.aiBridge.allowCombatOverride,
                 val -> cfg.aiBridge.allowCombatOverride = val);
+        y += ROW_HEIGHT;
+
+        // Row 6: Key Status | Reset Memory
+        String source = AiSecrets.getKeySource(provider);
+        String masked = AiSecrets.getMaskedKey(provider);
+        String keyStatus = "Missing".equals(source)
+                ? "Key: §cMissing"
+                : "Key: §a" + source + " §7(" + masked + ")";
+        Button keyBtn = Button.builder(Component.literal(keyStatus), btn -> {})
+                .bounds(x, y, 240, 20).build();
+        keyBtn.active = false;
+        this.addRenderableWidget(keyBtn);
+
         this.addRenderableWidget(Button.builder(Component.literal("Reset Memory"), btn -> {
             BaritonePlusClient.AI_AGENT.resetMemory();
             if (this.minecraft != null) {
-                AutoCrafter.log(this.minecraft, "Reset Gemini conversation memory.");
+                AutoCrafter.log(this.minecraft, "Reset AI conversation memory.");
             }
             this.rebuildWidgets();
-        }).bounds(x + halfWidth + 8, y, halfWidth, 20).build());
-        y += ROW_HEIGHT;
-
-        // Row 6: API Key status
-        String keyStatus = AiSecrets.hasApiKey() ? "API Key: §aConfigured" : "API Key: §cMissing (/bp ai key)";
-        Button keyBtn = Button.builder(Component.literal(keyStatus), btn -> {})
-                .bounds(x, y, CONTROL_WIDTH, 20).build();
-        keyBtn.active = false;
-        this.addRenderableWidget(keyBtn);
+        }).bounds(x + 246, y, 114, 20).build());
     }
 
     private void buildCombatTab(int centerX, int y, BaritonePlusConfig cfg) {
@@ -713,6 +760,7 @@ public class BaritonePlusScreen extends Screen {
 
     @Override
     public void onClose() {
+        aiKeyInputText = "";
         BaritonePlusConfig.save();
         if (this.minecraft != null) {
             this.minecraft.gui.setScreen(parent);

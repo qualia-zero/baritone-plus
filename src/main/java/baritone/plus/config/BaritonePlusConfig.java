@@ -1,6 +1,7 @@
 package baritone.plus.config;
 
 import baritone.plus.BaritonePlusClient;
+import baritone.plus.ai.AiProvider;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import net.fabricmc.loader.api.FabricLoader;
@@ -109,6 +110,7 @@ public class BaritonePlusConfig {
 
     public static class AiBridgeConfig {
         public boolean enabled = false;
+        public AiProvider provider = AiProvider.GEMINI;
         public String model = "gemini-4-hydrogen";
         public ThinkingLevel thinkingLevel = ThinkingLevel.LOW;
         public String host = "127.0.0.1";
@@ -207,11 +209,21 @@ public class BaritonePlusConfig {
 
         if (chat == null) chat = new ChatConfig();
         if (aiBridge == null) aiBridge = new AiBridgeConfig();
+        if (aiBridge.provider == null) aiBridge.provider = AiProvider.GEMINI;
         if (aiBridge.model == null || aiBridge.model.isBlank() || "gemini-4-argon".equals(aiBridge.model)) {
-            aiBridge.model = "gemini-4-hydrogen";
+            aiBridge.model = aiBridge.provider.defaultModel();
         }
         if (aiBridge.thinkingLevel == null) aiBridge.thinkingLevel = ThinkingLevel.LOW;
         if (aiBridge.host == null || aiBridge.host.isBlank()) aiBridge.host = "127.0.0.1";
+    }
+
+    public void setAiProvider(AiProvider next) {
+        if (next == null) return;
+        aiBridge.provider = next;
+        if (!next.matchesModel(aiBridge.model)) {
+            aiBridge.model = next.defaultModel();
+        }
+        save();
     }
 
     private static void migrateLegacyBetaFlag() {

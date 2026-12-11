@@ -12,7 +12,8 @@ An advanced addon for [Baritone](https://github.com/cabaletta/baritone) adding a
 - **Typed JSON Configuration & Presets:** Central `config/baritone-plus.json` with `VANILLA` and `STRICT` anti-cheat profiles and automatic migration from legacy beta config.
 - **Native Config & Control GUI + Unified `/bp` Commands:** Built-in client-side `/bp` commands with auto-completion and a lightweight native Vanilla screen (`Right Shift` or `/bp gui`) featuring a `Control` tab and a `Baritone` tab (common settings + live modified settings viewer/reset).
 - **Built-in Combat & Self-Preservation (Independent of AI):** Standalone `AutoEatController` (food priority, threshold modes, blacklist, inventory search, Baritone pause/resume), independent `AutoShield`, and `CombatController` with `RotationManager` — always active on their own and toggleable via GUI, `/bp`, or AI.
-- **Optional Embedded Gemini Atomic Orchestrator:** Disabled by default (`aiBridge.enabled = false`). When enabled with a `GEMINI_API_KEY` (or `/bp ai key <key>`), uses the Gemini `v1/interactions` REST API directly inside the mod JAR as a pure atomic step-by-step orchestrator (no hardcoded `/craft` shortcut): plans and verifies every step from live game state using `get_game_state`, `baritone_command`, `craft_grid`, `place_block`, `equip_item`, `interact_nearby`, `click_gui_slot`, `close_gui`, `set_combat_defense`, `send_chat`, and `stop_all`.
+- **Optional Embedded Multi-Provider AI Orchestrator (Gemini & Claude):** Disabled by default (`aiBridge.enabled = false`). Supports both Google Gemini (`v1/interactions`) and Anthropic Claude (`v1/messages` with adaptive thinking & tool use) directly inside the mod JAR as a pure atomic step-by-step orchestrator: plans and verifies every step from live game state using `get_game_state`, `baritone_command`, `craft_grid`, `place_block`, `equip_item`, `interact_nearby`, `click_gui_slot`, `close_gui`, `set_combat_defense`, `send_chat`, and `stop_all`.
+- **Layered Secure API Key Storage:** Checks environment variables (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`), then the OS Keyring (`secret-tool` / `security` when available), and otherwise stores keys in an AES-256-GCM encrypted local vault (`config/baritone-plus-secrets.enc`) with a separate 256-bit master keyfile (`~/.baritone-plus/.master.key`). Keys can also be pasted directly in the `/bp gui` AI tab without entering chat history, and legacy plaintext `baritone-plus-secrets.txt` files are automatically migrated and deleted.
 
 ---
 
@@ -37,12 +38,14 @@ Baritone+ registers all client-side commands under the unified `/bp` namespace w
 | `/bp combat <on\|off>` | Toggles the combat attacker. |
 | `/bp autoeat <on\|off>` | Toggles standalone Auto-Eat. |
 | `/bp shield <on\|off>` | Toggles standalone offhand Auto-Shield. |
-| `/bp ai <on\|off\|status>` | Toggles or inspects the optional embedded Gemini AI agent (disabled by default). |
-| `/bp ai ask <prompt>` | Sends a task/prompt to the Gemini agent with live game state and function calling. |
-| `/bp ai key <apiKey>` | Saves your Gemini API key locally to `config/baritone-plus-secrets.txt` (or use `GEMINI_API_KEY` env var). |
-| `/bp ai model <model>` | Sets the Gemini model (e.g., `gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-4-neon`). |
-| `/bp ai thinking <level>` | Sets Gemini thinking level (`default`, `minimal`, `low`, `medium`, `high`). |
-| `/bp ai reset` | Clears the current Gemini conversation memory (`previous_interaction_id`). |
+| `/bp ai <on\|off\|status>` | Toggles or inspects the optional embedded AI agent (provider, model, thinking, key source). |
+| `/bp ai provider <gemini\|claude>` | Switches the active AI provider and resets conversation memory. |
+| `/bp ai ask <prompt>` | Sends a task/prompt to the active AI agent with live game state and function calling. |
+| `/bp ai key [provider] <apiKey>` | Saves an API key to the OS Keyring or AES-256-GCM encrypted vault (or use `/bp gui` / env vars). |
+| `/bp ai key clear [provider]` | Removes the stored API key for the active or specified provider. |
+| `/bp ai model <model>` | Sets the AI model (e.g., `gemini-4-hydrogen`, `claude-sonnet-5-5`, `claude-opus-5-5`). |
+| `/bp ai thinking <level>` | Sets AI thinking/effort level (`default`, `minimal`, `low`, `medium`, `high`). |
+| `/bp ai reset` | Clears the current AI conversation memory. |
 
 ---
 
