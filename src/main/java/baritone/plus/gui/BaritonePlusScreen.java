@@ -712,10 +712,9 @@ public class BaritonePlusScreen extends Screen {
             AiClient.ModelInfo m = filtered.get(i);
             boolean selected = m.id().equals(cfg.aiBridge.model);
             String prefix = selected ? "§a✓ " : "§f";
-            String tag = formatThinkingTag(m.thinkingLevels());
-            String idDisplay = m.id().length() > 36 ? m.id().substring(0, 33) + "..." : m.id();
+            String idDisplay = m.id().length() > 48 ? m.id().substring(0, 45) + "..." : m.id();
             this.addRenderableWidget(Button.builder(
-                    Component.literal(prefix + idDisplay + tag),
+                    Component.literal(prefix + idDisplay),
                     btn -> {
                         cfg.aiBridge.model = m.id();
                         if (!m.thinkingLevels().contains(cfg.aiBridge.thinkingLevel)) {
@@ -754,18 +753,6 @@ public class BaritonePlusScreen extends Screen {
 
     private static String formatModelButtonLabel(String model) {
         return model.length() > 26 ? model.substring(0, 23) + "..." : model;
-    }
-
-    private static String formatThinkingTag(List<String> levels) {
-        if (levels == null || levels.size() <= 1) {
-            return " §7[default]";
-        }
-        String firstNonDefault = levels.get(1);
-        String last = levels.get(levels.size() - 1);
-        if (firstNonDefault.equals(last)) {
-            return " §7[" + firstNonDefault + "]";
-        }
-        return " §7[" + firstNonDefault + ".." + last + "]";
     }
 
     private void buildCombatTab(int centerX, int y, BaritonePlusConfig cfg) {
