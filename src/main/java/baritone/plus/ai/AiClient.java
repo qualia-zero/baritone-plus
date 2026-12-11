@@ -1,6 +1,5 @@
 package baritone.plus.ai;
 
-import baritone.plus.config.BaritonePlusConfig;
 import com.google.gson.JsonObject;
 
 import java.util.List;
@@ -19,12 +18,18 @@ public interface AiClient {
 
     record TurnResponse(String outputText, List<ToolCall> toolCalls, String error) {}
 
+    record ModelInfo(String id, String displayName, List<String> thinkingLevels, int maxOutputTokens) {}
+
+    record ModelsResult(List<ModelInfo> models, String error) {}
+
     AiProvider provider();
+
+    CompletableFuture<ModelsResult> fetchModels(String apiKey);
 
     CompletableFuture<TurnResponse> sendUserMessage(
             String apiKey,
             String model,
-            BaritonePlusConfig.ThinkingLevel thinkingLevel,
+            String thinkingLevel,
             String systemInstruction,
             String userPrompt,
             List<ToolDefinition> tools
@@ -33,7 +38,7 @@ public interface AiClient {
     CompletableFuture<TurnResponse> sendToolResults(
             String apiKey,
             String model,
-            BaritonePlusConfig.ThinkingLevel thinkingLevel,
+            String thinkingLevel,
             String systemInstruction,
             List<ToolResult> results,
             List<ToolDefinition> tools

@@ -17,6 +17,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -139,9 +141,20 @@ public class BpCommand {
                     BaritonePlusConfig.get().aiBridge.model = v.trim();
                 }));
         map.put("ai.thinkingLevel", new ConfigEntry(
-                () -> BaritonePlusConfig.get().aiBridge.thinkingLevel.name(),
-                v -> BaritonePlusConfig.get().aiBridge.thinkingLevel =
-                        BaritonePlusConfig.ThinkingLevel.valueOf(v.trim().toUpperCase())));
+                () -> BaritonePlusConfig.get().aiBridge.thinkingLevel,
+                v -> {
+                    var ai = BaritonePlusConfig.get().aiBridge;
+                    String norm = v.trim().toLowerCase(Locale.ROOT);
+                    if (norm.isBlank()) throw new IllegalArgumentException("Thinking level cannot be blank");
+                    var cached = BaritonePlusClient.AI_AGENT.getCachedModels(ai.provider);
+                    if (!cached.isEmpty()) {
+                        List<String> allowed = BaritonePlusClient.AI_AGENT.getAvailableThinkingLevels(ai.provider, ai.model);
+                        if (!allowed.contains(norm)) {
+                            throw new IllegalArgumentException("Unsupported thinking level for " + ai.model + ": " + norm);
+                        }
+                    }
+                    ai.thinkingLevel = norm;
+                }));
         map.put("ai.host", new ConfigEntry(
                 () -> BaritonePlusConfig.get().aiBridge.host,
                 v -> {
@@ -328,9 +341,20 @@ public class BpCommand {
                                                 AiProvider next = AiProvider.fromString(raw);
                                                 BaritonePlusConfig.get().setAiProvider(next);
                                                 BaritonePlusClient.AI_AGENT.resetMemory();
-                                                send(ctx.getSource(), "§aSwitched AI provider to §f"
-                                                        + next.displayName() + " §7(model: §f"
-                                                        + BaritonePlusConfig.get().aiBridge.model + "§7)");
+                                                send(ctx.getSource(), "§aSwitched AI provider to §f" + next.displayName()
+                                                        + "§7. Fetching available models...");
+                                                BaritonePlusClient.AI_AGENT.refreshModels(next, () ->
+                                                        Minecraft.getInstance().execute(() -> {
+                                                            var err = BaritonePlusClient.AI_AGENT.getModelLoadError(next);
+                                                            if (err != null) {
+                                                                send(ctx.getSource(), "§eCould not fetch " + next.displayName() + " models: " + err);
+                                                            } else {
+                                                                send(ctx.getSource(), "§aLoaded §f"
+                                                                        + BaritonePlusClient.AI_AGENT.getCachedModels(next).size()
+                                                                        + " §a" + next.displayName() + " models (active: §f"
+                                                                        + BaritonePlusConfig.get().aiBridge.model + "§a).");
+                                                            }
+                                                        }));
                                                 return 1;
                                             } catch (IllegalArgumentException e) {
                                                 send(ctx.getSource(), "§c" + e.getMessage());
@@ -349,6 +373,7 @@ public class BpCommand {
                                         .executes(ctx -> {
                                             AiProvider p = BaritonePlusConfig.get().aiBridge.provider;
                                             AiSecrets.clearApiKey(p);
+                                            BaritonePlusClient.AI_AGENT.invalidateModelCache(p);
                                             send(ctx.getSource(), "§7Cleared stored " + p.displayName() + " API key.");
                                             return 1;
                                         })
@@ -364,6 +389,7 @@ public class BpCommand {
                                                     try {
                                                         AiProvider p = AiProvider.fromString(StringArgumentType.getString(ctx, "provider"));
                                                         AiSecrets.clearApiKey(p);
+                                                        BaritonePlusClient.AI_AGENT.invalidateModelCache(p);
                                                         send(ctx.getSource(), "§7Cleared stored " + p.displayName() + " API key.");
                                                         return 1;
                                                     } catch (IllegalArgumentException e) {
@@ -376,6 +402,8 @@ public class BpCommand {
                                             String key = StringArgumentType.getString(ctx, "providerOrKey");
                                             AiProvider p = BaritonePlusConfig.get().aiBridge.provider;
                                             String storage = AiSecrets.saveApiKey(p, key);
+                                            BaritonePlusClient.AI_AGENT.invalidateModelCache(p);
+                                            BaritonePlusClient.AI_AGENT.refreshModels(p, null);
                                             send(ctx.getSource(), "§aSaved " + p.displayName() + " API key (" + storage + "). "
                                                     + "§7Tip: use /bp gui or " + p.envVar() + " to avoid chat history.");
                                             return 1;
@@ -387,6 +415,8 @@ public class BpCommand {
                                                     try {
                                                         AiProvider p = AiProvider.fromString(rawProvider);
                                                         String storage = AiSecrets.saveApiKey(p, key);
+                                                        BaritonePlusClient.AI_AGENT.invalidateModelCache(p);
+                                                        BaritonePlusClient.AI_AGENT.refreshModels(p, null);
                                                         send(ctx.getSource(), "§aSaved " + p.displayName() + " API key (" + storage + "). "
                                                                 + "§7Tip: use /bp gui or " + p.envVar() + " to avoid chat history.");
                                                         return 1;
@@ -395,13 +425,32 @@ public class BpCommand {
                                                         return 0;
                                                     }
                                                 }))))
+                        .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("models")
+                                .executes(ctx -> {
+                                    AiProvider p = BaritonePlusConfig.get().aiBridge.provider;
+                                    send(ctx.getSource(), "§7Fetching available " + p.displayName() + " models...");
+                                    BaritonePlusClient.AI_AGENT.refreshModels(p, () ->
+                                            Minecraft.getInstance().execute(() -> {
+                                                var err = BaritonePlusClient.AI_AGENT.getModelLoadError(p);
+                                                if (err != null) {
+                                                    send(ctx.getSource(), "§cFailed to fetch " + p.displayName() + " models: " + err);
+                                                    return;
+                                                }
+                                                var list = BaritonePlusClient.AI_AGENT.getCachedModels(p);
+                                                send(ctx.getSource(), "§aAvailable " + p.displayName() + " models (" + list.size() + "):");
+                                                for (var m : list) {
+                                                    send(ctx.getSource(), "§f- " + m.id() + " §7[" + String.join(", ", m.thinkingLevels()) + "]");
+                                                }
+                                            }));
+                                    return 1;
+                                }))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("model")
                                 .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("model", StringArgumentType.word())
                                         .suggests((context, builder) -> {
-                                            String[] models = BaritonePlusConfig.get().aiBridge.provider.suggestedModels();
+                                            AiProvider p = BaritonePlusConfig.get().aiBridge.provider;
                                             String rem = builder.getRemaining().toLowerCase();
-                                            for (String m : models) {
-                                                if (m.toLowerCase().startsWith(rem)) builder.suggest(m);
+                                            for (var m : BaritonePlusClient.AI_AGENT.getCachedModels(p)) {
+                                                if (m.id().toLowerCase().startsWith(rem)) builder.suggest(m.id());
                                             }
                                             return builder.buildFuture();
                                         })
@@ -409,8 +458,13 @@ public class BpCommand {
                                             String model = StringArgumentType.getString(ctx, "model");
                                             var ai = BaritonePlusConfig.get().aiBridge;
                                             ai.model = model;
+                                            List<String> allowed = BaritonePlusClient.AI_AGENT.getAvailableThinkingLevels(ai.provider, model);
+                                            if (!allowed.contains(ai.thinkingLevel)) {
+                                                ai.thinkingLevel = "default";
+                                            }
                                             BaritonePlusConfig.save();
-                                            send(ctx.getSource(), "§aSet " + ai.provider.displayName() + " model to §f" + model);
+                                            send(ctx.getSource(), "§aSet " + ai.provider.displayName() + " model to §f" + model
+                                                    + " §7(thinking: " + ai.thinkingLevel + ")");
                                             return 1;
                                         })))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("reset")
@@ -422,26 +476,29 @@ public class BpCommand {
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("thinking")
                                 .then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("level", StringArgumentType.word())
                                         .suggests((context, builder) -> {
+                                            var ai = BaritonePlusConfig.get().aiBridge;
                                             String rem = builder.getRemaining().toLowerCase();
-                                            for (var lvl : BaritonePlusConfig.ThinkingLevel.values()) {
-                                                String name = lvl.name().toLowerCase();
-                                                if (name.startsWith(rem)) builder.suggest(name);
+                                            for (String lvl : BaritonePlusClient.AI_AGENT.getAvailableThinkingLevels(ai.provider, ai.model)) {
+                                                if (lvl.startsWith(rem)) builder.suggest(lvl);
                                             }
                                             return builder.buildFuture();
                                         })
                                         .executes(ctx -> {
-                                            String raw = StringArgumentType.getString(ctx, "level");
-                                            try {
-                                                var level = BaritonePlusConfig.ThinkingLevel.valueOf(raw.trim().toUpperCase());
-                                                var ai = BaritonePlusConfig.get().aiBridge;
-                                                ai.thinkingLevel = level;
-                                                BaritonePlusConfig.save();
-                                                send(ctx.getSource(), "§aSet " + ai.provider.displayName() + " thinking level to §f" + level.name());
-                                                return 1;
-                                            } catch (IllegalArgumentException e) {
-                                                send(ctx.getSource(), "§cInvalid level. Use: default, minimal, low, medium, high");
-                                                return 0;
+                                            String raw = StringArgumentType.getString(ctx, "level").trim().toLowerCase(Locale.ROOT);
+                                            var ai = BaritonePlusConfig.get().aiBridge;
+                                            var cached = BaritonePlusClient.AI_AGENT.getCachedModels(ai.provider);
+                                            if (!cached.isEmpty()) {
+                                                List<String> allowed = BaritonePlusClient.AI_AGENT.getAvailableThinkingLevels(ai.provider, ai.model);
+                                                if (!allowed.contains(raw)) {
+                                                    send(ctx.getSource(), "§cUnsupported level '" + raw + "' for " + ai.model
+                                                            + ". Allowed: §f" + String.join(", ", allowed));
+                                                    return 0;
+                                                }
                                             }
+                                            ai.thinkingLevel = raw;
+                                            BaritonePlusConfig.save();
+                                            send(ctx.getSource(), "§aSet " + ai.provider.displayName() + " thinking level to §f" + raw);
+                                            return 1;
                                         })))
                         .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("status")
                                 .executes(ctx -> {
@@ -452,10 +509,11 @@ public class BpCommand {
                                     String keyInfo = "Missing".equals(source)
                                             ? "§cMissing"
                                             : "§a" + source + " §7(" + masked + ")";
+                                    String modelDisplay = (ai.model == null || ai.model.isBlank()) ? "(none)" : ai.model;
                                     send(ctx.getSource(), "§7AI: " + (ai.enabled ? "§aON" : "§cOFF")
                                             + " §7| Provider: §f" + p.displayName()
-                                            + " §7| Model: §f" + ai.model
-                                            + " §7| Thinking: §f" + ai.thinkingLevel.name()
+                                            + " §7| Model: §f" + modelDisplay
+                                            + " §7| Thinking: §f" + ai.thinkingLevel
                                             + " §7| Key: " + keyInfo);
                                     return 1;
                                 })))

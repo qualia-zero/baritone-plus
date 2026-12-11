@@ -1,6 +1,5 @@
 package baritone.plus.ai;
 
-import baritone.plus.config.BaritonePlusConfig;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -14,17 +13,21 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Lightweight async REST client for the Gemini v1 Interactions API.
+ * Lightweight async REST client for the Gemini v1 Interactions API & v1beta Models API.
  * Uses Java's built-in HttpClient and Minecraft's bundled Gson (zero extra dependencies).
  */
 public class GeminiClient implements AiClient {
 
     private static final String INTERACTIONS_URL =
             "https://generativelanguage.googleapis.com/v1/interactions";
+    private static final String MODELS_URL =
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100";
 
     private static final Gson GSON = new Gson();
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -51,10 +54,124 @@ public class GeminiClient implements AiClient {
     }
 
     @Override
+    public CompletableFuture<ModelsResult> fetchModels(String apiKey) {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(MODELS_URL))
+                .timeout(Duration.ofSeconds(20))
+                .header("x-goog-api-key", apiKey)
+                .GET()
+                .build();
+
+        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                .thenApply(GeminiClient::parseModelsResponse)
+                .exceptionally(ex -> new ModelsResult(List.of(), ex.getMessage()));
+    }
+
+    static ModelsResult parseModelsResponse(HttpResponse<String> response) {
+        return parseModelsJson(response.statusCode(), response.body());
+    }
+
+    static ModelsResult parseModelsJson(int code, String rawBody) {
+        String raw = rawBody == null ? "" : rawBody;
+        if (code < 200 || code >= 300) {
+            String snippet = raw.length() > 300 ? raw.substring(0, 300) + "..." : raw;
+            return new ModelsResult(List.of(), "HTTP " + code + ": " + snippet);
+        }
+        try {
+            JsonObject json = JsonParser.parseString(raw).getAsJsonObject();
+            List<ModelInfo> result = new ArrayList<>();
+            if (json.has("models") && json.get("models").isJsonArray()) {
+                for (JsonElement el : json.getAsJsonArray("models")) {
+                    if (!el.isJsonObject()) continue;
+                    JsonObject m = el.getAsJsonObject();
+                    String fullName = m.has("name") && !m.get("name").isJsonNull() ? m.get("name").getAsString() : "";
+                    String id = fullName.startsWith("models/") ? fullName.substring("models/".length()) : fullName;
+                    if (id.isBlank() || !isChatAgentModel(id, m)) continue;
+
+                    String displayName = m.has("displayName") && !m.get("displayName").isJsonNull()
+                            ? m.get("displayName").getAsString() : id;
+                    int maxOut = m.has("outputTokenLimit") && !m.get("outputTokenLimit").isJsonNull()
+                            ? m.get("outputTokenLimit").getAsInt() : 0;
+                    List<String> levels = resolveThinkingLevels(id, m);
+                    result.add(new ModelInfo(id, displayName, levels, maxOut));
+                }
+            }
+            result.sort(Comparator.comparingInt((ModelInfo m) -> modelPriority(m.id())).reversed());
+            return new ModelsResult(List.copyOf(result), null);
+        } catch (Exception e) {
+            return new ModelsResult(List.of(), "Parse error: " + e.getMessage());
+        }
+    }
+
+    private static boolean isChatAgentModel(String id, JsonObject m) {
+        boolean supportsGenerateContent = false;
+        if (m.has("supportedGenerationMethods") && m.get("supportedGenerationMethods").isJsonArray()) {
+            for (JsonElement method : m.getAsJsonArray("supportedGenerationMethods")) {
+                if ("generateContent".equals(method.getAsString())) {
+                    supportsGenerateContent = true;
+                    break;
+                }
+            }
+        }
+        if (!supportsGenerateContent) return false;
+
+        String lower = id.toLowerCase(Locale.ROOT);
+        return !(lower.contains("embedding")
+                || lower.contains("imagen")
+                || lower.contains("veo")
+                || lower.contains("aqa")
+                || lower.contains("tts")
+                || lower.contains("audio")
+                || lower.contains("image")
+                || lower.contains("robotics")
+                || lower.contains("live")
+                || lower.contains("lyria")
+                || lower.contains("genie"));
+    }
+
+    private static List<String> resolveThinkingLevels(String id, JsonObject m) {
+        if (!m.has("thinking") || m.get("thinking").isJsonNull() || !m.get("thinking").getAsBoolean()) {
+            return List.of("default");
+        }
+        if (m.has("supportedThinkingLevels") && m.get("supportedThinkingLevels").isJsonArray()) {
+            List<String> levels = new ArrayList<>();
+            levels.add("default");
+            for (JsonElement el : m.getAsJsonArray("supportedThinkingLevels")) {
+                if (el.isJsonPrimitive()) {
+                    String lvl = el.getAsString().trim().toLowerCase(Locale.ROOT);
+                    if (!lvl.isEmpty() && !levels.contains(lvl)) {
+                        levels.add(lvl);
+                    }
+                }
+            }
+            return List.copyOf(levels);
+        }
+        String lower = id.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("gemini-4-hydrogen") || lower.startsWith("gemini-4-neon")) {
+            return List.of("default", "low", "medium", "high", "xhigh");
+        }
+        if (lower.startsWith("gemini-4-") || lower.startsWith("gemini-3.8-")) {
+            return List.of("default", "low", "medium", "high");
+        }
+        return List.of("default", "minimal", "low", "medium", "high");
+    }
+
+    private static int modelPriority(String id) {
+        String lower = id.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("gemini-4-")) return 40;
+        if (lower.startsWith("gemini-3.8")) return 38;
+        if (lower.startsWith("gemini-3.6")) return 36;
+        if (lower.startsWith("gemini-3.5")) return 35;
+        if (lower.startsWith("gemini-3")) return 30;
+        if (lower.startsWith("gemini-2.5")) return 25;
+        return 10;
+    }
+
+    @Override
     public CompletableFuture<TurnResponse> sendUserMessage(
             String apiKey,
             String model,
-            BaritonePlusConfig.ThinkingLevel thinkingLevel,
+            String thinkingLevel,
             String systemInstruction,
             String userPrompt,
             List<ToolDefinition> tools
@@ -73,7 +190,7 @@ public class GeminiClient implements AiClient {
     public CompletableFuture<TurnResponse> sendToolResults(
             String apiKey,
             String model,
-            BaritonePlusConfig.ThinkingLevel thinkingLevel,
+            String thinkingLevel,
             String systemInstruction,
             List<ToolResult> results,
             List<ToolDefinition> tools
@@ -103,14 +220,50 @@ public class GeminiClient implements AiClient {
     private CompletableFuture<TurnResponse> createInteraction(
             String apiKey,
             String model,
-            BaritonePlusConfig.ThinkingLevel thinkingLevel,
+            String thinkingLevel,
             String systemInstruction,
             JsonElement input,
             List<ToolDefinition> tools
     ) {
         final long reqGen = memoryGen;
         final String prevId = lastInteractionId;
+        String level = (thinkingLevel == null || thinkingLevel.isBlank())
+                ? "default" : thinkingLevel.trim().toLowerCase(Locale.ROOT);
+        boolean sendThinking = !"default".equals(level);
 
+        JsonObject body = buildInteractionBody(model, level, sendThinking, systemInstruction, input, prevId, tools);
+
+        return sendHttp(apiKey, body).thenCompose(resp -> {
+            if (sendThinking && resp.statusCode() == 400 && isThinkingError(resp.body())) {
+                JsonObject fallbackBody = buildInteractionBody(
+                        model, "default", false, systemInstruction, input, prevId, tools);
+                return sendHttp(apiKey, fallbackBody);
+            }
+            return CompletableFuture.completedFuture(resp);
+        }).thenApply(resp -> parseResponse(resp, reqGen))
+                .exceptionally(ex -> new TurnResponse(null, List.of(), ex.getMessage()));
+    }
+
+    private CompletableFuture<HttpResponse<String>> sendHttp(String apiKey, JsonObject body) {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(INTERACTIONS_URL))
+                .timeout(Duration.ofSeconds(75))
+                .header("Content-Type", "application/json")
+                .header("x-goog-api-key", apiKey)
+                .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)))
+                .build();
+        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static JsonObject buildInteractionBody(
+            String model,
+            String level,
+            boolean sendThinking,
+            String systemInstruction,
+            JsonElement input,
+            String prevId,
+            List<ToolDefinition> tools
+    ) {
         JsonObject body = new JsonObject();
         body.addProperty("model", model);
         if (systemInstruction != null && !systemInstruction.isBlank()) {
@@ -125,27 +278,20 @@ public class GeminiClient implements AiClient {
         }
 
         JsonObject genConfig = new JsonObject();
-        int maxTokens = (thinkingLevel == BaritonePlusConfig.ThinkingLevel.MEDIUM
-                || thinkingLevel == BaritonePlusConfig.ThinkingLevel.HIGH) ? 4096 : 1536;
+        int maxTokens = ("xhigh".equals(level) || "high".equals(level)) ? 8192
+                : ("medium".equals(level) ? 4096 : 2048);
         genConfig.addProperty("max_output_tokens", maxTokens);
-        if (thinkingLevel != null && thinkingLevel != BaritonePlusConfig.ThinkingLevel.DEFAULT) {
-            genConfig.addProperty("thinking_level", thinkingLevel.name().toLowerCase());
+        if (sendThinking) {
+            genConfig.addProperty("thinking_level", level);
         }
         body.add("generation_config", genConfig);
-
         body.addProperty("store", true);
+        return body;
+    }
 
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(INTERACTIONS_URL))
-                .timeout(Duration.ofSeconds(75))
-                .header("Content-Type", "application/json")
-                .header("x-goog-api-key", apiKey)
-                .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)))
-                .build();
-
-        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                .thenApply(resp -> parseResponse(resp, reqGen))
-                .exceptionally(ex -> new TurnResponse(null, List.of(), ex.getMessage()));
+    private static boolean isThinkingError(String rawBody) {
+        if (rawBody == null) return false;
+        return rawBody.toLowerCase(Locale.ROOT).contains("thinking");
     }
 
     private static JsonArray buildToolsJson(List<ToolDefinition> tools) {

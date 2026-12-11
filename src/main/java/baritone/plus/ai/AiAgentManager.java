@@ -95,6 +95,9 @@ public class AiAgentManager {
     private static final int MAX_CONSECUTIVE_ERROR_TURNS = 4;
 
     private final Map<AiProvider, AiClient> clients = buildClients();
+    private final Map<AiProvider, List<AiClient.ModelInfo>> cachedModels = new EnumMap<>(AiProvider.class);
+    private final Map<AiProvider, Boolean> loadingModels = new EnumMap<>(AiProvider.class);
+    private final Map<AiProvider, String> modelLoadErrors = new EnumMap<>(AiProvider.class);
     private volatile State state = State.IDLE;
     private volatile long runGeneration = 0L;
     private volatile CompletableFuture<?> activeRequest = null;
@@ -149,6 +152,119 @@ public class AiAgentManager {
         clearRunState();
     }
 
+    public List<AiClient.ModelInfo> getCachedModels(AiProvider provider) {
+        if (provider == null) return List.of();
+        synchronized (cachedModels) {
+            return cachedModels.getOrDefault(provider, List.of());
+        }
+    }
+
+    public AiClient.ModelInfo getModelInfo(AiProvider provider, String modelId) {
+        if (provider == null || modelId == null || modelId.isBlank()) return null;
+        for (AiClient.ModelInfo info : getCachedModels(provider)) {
+            if (info.id().equals(modelId)) {
+                return info;
+            }
+        }
+        return null;
+    }
+
+    public List<String> getAvailableThinkingLevels(AiProvider provider, String modelId) {
+        AiClient.ModelInfo info = getModelInfo(provider, modelId);
+        if (info != null && info.thinkingLevels() != null && !info.thinkingLevels().isEmpty()) {
+            return info.thinkingLevels();
+        }
+        return List.of("default");
+    }
+
+    public boolean isLoadingModels(AiProvider provider) {
+        if (provider == null) return false;
+        synchronized (cachedModels) {
+            return Boolean.TRUE.equals(loadingModels.get(provider));
+        }
+    }
+
+    public String getModelLoadError(AiProvider provider) {
+        if (provider == null) return null;
+        synchronized (cachedModels) {
+            return modelLoadErrors.get(provider);
+        }
+    }
+
+    public void invalidateModelCache(AiProvider provider) {
+        if (provider == null) return;
+        synchronized (cachedModels) {
+            cachedModels.remove(provider);
+            modelLoadErrors.remove(provider);
+            loadingModels.put(provider, false);
+        }
+    }
+
+    public CompletableFuture<AiClient.ModelsResult> refreshModels(AiProvider provider, Runnable onUpdated) {
+        if (provider == null) {
+            return CompletableFuture.completedFuture(new AiClient.ModelsResult(List.of(), "Null provider"));
+        }
+        String apiKey = AiSecrets.getApiKey(provider);
+        if (apiKey == null) {
+            synchronized (cachedModels) {
+                cachedModels.remove(provider);
+                loadingModels.put(provider, false);
+                modelLoadErrors.put(provider, "Missing API key");
+            }
+            if (onUpdated != null) onUpdated.run();
+            return CompletableFuture.completedFuture(new AiClient.ModelsResult(List.of(), "Missing API key"));
+        }
+
+        synchronized (cachedModels) {
+            loadingModels.put(provider, true);
+            modelLoadErrors.remove(provider);
+        }
+
+        return clients.get(provider).fetchModels(apiKey).thenApply(res -> {
+            synchronized (cachedModels) {
+                loadingModels.put(provider, false);
+                if (res.error() != null) {
+                    modelLoadErrors.put(provider, res.error());
+                } else {
+                    modelLoadErrors.remove(provider);
+                    cachedModels.put(provider, res.models());
+                }
+            }
+
+            if (res.error() == null && !res.models().isEmpty()) {
+                BaritonePlusConfig cfg = BaritonePlusConfig.get();
+                if (cfg.aiBridge.provider == provider) {
+                    boolean changed = false;
+                    String currentModel = cfg.aiBridge.model;
+                    boolean foundCurrent = false;
+                    for (AiClient.ModelInfo m : res.models()) {
+                        if (m.id().equals(currentModel)) {
+                            foundCurrent = true;
+                            break;
+                        }
+                    }
+                    if (!foundCurrent && (currentModel == null || currentModel.isBlank() || !provider.matchesModel(currentModel))) {
+                        cfg.aiBridge.model = res.models().get(0).id();
+                        changed = true;
+                    }
+                    List<String> allowed = getAvailableThinkingLevels(provider, cfg.aiBridge.model);
+                    if (!allowed.contains(cfg.aiBridge.thinkingLevel)) {
+                        cfg.aiBridge.thinkingLevel = "default";
+                        changed = true;
+                    }
+                    if (changed) {
+                        BaritonePlusConfig.save();
+                    }
+                }
+            }
+
+            if (onUpdated != null) {
+                onUpdated.run();
+            }
+            return res;
+        });
+    }
+
     public void stop() {
         clearRunState();
     }
@@ -195,6 +311,26 @@ public class AiAgentManager {
         if (state != State.IDLE) {
             AutoCrafter.log(client, "§eAI is already running a task. Use /bp stop to cancel.");
             return;
+        }
+        if (cfg.aiBridge.model == null || cfg.aiBridge.model.isBlank()) {
+            List<AiClient.ModelInfo> cached = getCachedModels(provider);
+            if (!cached.isEmpty()) {
+                cfg.aiBridge.model = cached.get(0).id();
+                BaritonePlusConfig.save();
+            } else {
+                AutoCrafter.log(client, "§eNo " + provider.displayName()
+                        + " model selected yet. Fetching available models from API...");
+                refreshModels(provider, () -> client.execute(() -> {
+                    String err = getModelLoadError(provider);
+                    if (err != null) {
+                        AutoCrafter.log(client, "§c[AI] Failed to fetch models: " + err);
+                    } else if (!cfg.aiBridge.model.isBlank()) {
+                        AutoCrafter.log(client, "§a[AI] Loaded models. Selected §f" + cfg.aiBridge.model
+                                + "§a. Please run your prompt again.");
+                    }
+                }));
+                return;
+            }
         }
 
         runGeneration++;
