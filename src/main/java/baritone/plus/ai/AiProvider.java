@@ -6,44 +6,19 @@ import java.util.Locale;
  * Supported AI providers for the embedded Baritone+ orchestrator.
  */
 public enum AiProvider {
-    GEMINI(
-            "gemini",
-            "Gemini",
-            "GEMINI_API_KEY",
-            "gemini-4-hydrogen",
-            "gemini-",
-            new String[]{"gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-neon"}
-    ),
-    CLAUDE(
-            "claude",
-            "Claude",
-            "ANTHROPIC_API_KEY",
-            "claude-sonnet-5-5",
-            "claude-",
-            new String[]{"claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"}
-    );
+    GEMINI("gemini", "Gemini", "GEMINI_API_KEY", "gemini-"),
+    CLAUDE("claude", "Claude", "ANTHROPIC_API_KEY", "claude-");
 
     private final String id;
     private final String displayName;
     private final String envVar;
-    private final String defaultModel;
     private final String modelPrefix;
-    private final String[] suggestedModels;
 
-    AiProvider(
-            String id,
-            String displayName,
-            String envVar,
-            String defaultModel,
-            String modelPrefix,
-            String[] suggestedModels
-    ) {
+    AiProvider(String id, String displayName, String envVar, String modelPrefix) {
         this.id = id;
         this.displayName = displayName;
         this.envVar = envVar;
-        this.defaultModel = defaultModel;
         this.modelPrefix = modelPrefix;
-        this.suggestedModels = suggestedModels;
     }
 
     public String id() {
@@ -58,16 +33,8 @@ public enum AiProvider {
         return envVar;
     }
 
-    public String defaultModel() {
-        return defaultModel;
-    }
-
-    public String[] suggestedModels() {
-        return suggestedModels.clone();
-    }
-
     public boolean matchesModel(String model) {
-        if (model == null) return false;
+        if (model == null || model.isBlank()) return false;
         return model.trim().toLowerCase(Locale.ROOT).startsWith(modelPrefix);
     }
 

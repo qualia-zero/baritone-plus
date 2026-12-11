@@ -43,8 +43,9 @@ Baritone+ registers all client-side commands under the unified `/bp` namespace w
 | `/bp ai ask <prompt>` | Sends a task/prompt to the active AI agent with live game state and function calling. |
 | `/bp ai key [provider] <apiKey>` | Saves an API key to the OS Keyring or AES-256-GCM encrypted vault (or use `/bp gui` / env vars). |
 | `/bp ai key clear [provider]` | Removes the stored API key for the active or specified provider. |
-| `/bp ai model <model>` | Sets the AI model (e.g., `gemini-4-hydrogen`, `claude-sonnet-5-5`, `claude-opus-5-5`). |
-| `/bp ai thinking <level>` | Sets AI thinking/effort level (`default`, `minimal`, `low`, `medium`, `high`). |
+| `/bp ai models` | Fetches and lists available models and supported thinking levels from the active provider API. |
+| `/bp ai model <model>` | Sets the AI model from the dynamically fetched catalog. |
+| `/bp ai thinking <level>` | Sets AI thinking/effort level (filtered dynamically to what the selected model supports). |
 | `/bp ai reset` | Clears the current AI conversation memory. |
 
 ---

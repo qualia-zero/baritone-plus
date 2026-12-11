@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Central JSON-backed configuration for Baritone+.
@@ -45,14 +46,6 @@ public class BaritonePlusConfig {
         BOTH,
         HEALTH,
         HUNGER
-    }
-
-    public enum ThinkingLevel {
-        DEFAULT,
-        MINIMAL,
-        LOW,
-        MEDIUM,
-        HIGH
     }
 
     public GeneralConfig general = new GeneralConfig();
@@ -111,8 +104,8 @@ public class BaritonePlusConfig {
     public static class AiBridgeConfig {
         public boolean enabled = false;
         public AiProvider provider = AiProvider.GEMINI;
-        public String model = "gemini-4-hydrogen";
-        public ThinkingLevel thinkingLevel = ThinkingLevel.LOW;
+        public String model = "";
+        public String thinkingLevel = "default";
         public String host = "127.0.0.1";
         public int port = 8765;
         public int snapshotIntervalTicks = 20;
@@ -210,10 +203,12 @@ public class BaritonePlusConfig {
         if (chat == null) chat = new ChatConfig();
         if (aiBridge == null) aiBridge = new AiBridgeConfig();
         if (aiBridge.provider == null) aiBridge.provider = AiProvider.GEMINI;
-        if (aiBridge.model == null || aiBridge.model.isBlank() || "gemini-4-argon".equals(aiBridge.model)) {
-            aiBridge.model = aiBridge.provider.defaultModel();
+        if (aiBridge.model == null) aiBridge.model = "";
+        if (aiBridge.thinkingLevel == null || aiBridge.thinkingLevel.isBlank()) {
+            aiBridge.thinkingLevel = "default";
+        } else {
+            aiBridge.thinkingLevel = aiBridge.thinkingLevel.trim().toLowerCase(Locale.ROOT);
         }
-        if (aiBridge.thinkingLevel == null) aiBridge.thinkingLevel = ThinkingLevel.LOW;
         if (aiBridge.host == null || aiBridge.host.isBlank()) aiBridge.host = "127.0.0.1";
     }
 
@@ -221,8 +216,9 @@ public class BaritonePlusConfig {
         if (next == null) return;
         aiBridge.provider = next;
         if (!next.matchesModel(aiBridge.model)) {
-            aiBridge.model = next.defaultModel();
+            aiBridge.model = "";
         }
+        aiBridge.thinkingLevel = "default";
         save();
     }
 

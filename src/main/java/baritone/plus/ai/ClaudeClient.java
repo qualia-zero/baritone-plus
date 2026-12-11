@@ -1,6 +1,5 @@
 package baritone.plus.ai;
 
-import baritone.plus.config.BaritonePlusConfig;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -18,14 +17,16 @@ import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Lightweight async REST client for Anthropic's Claude Messages API (POST /v1/messages).
- * Maintains thread-safe client-side conversation history and supports adaptive thinking + tool use.
+ * Lightweight async REST client for Anthropic's Claude Messages & Models APIs.
+ * Maintains thread-safe client-side conversation history and supports dynamic capabilities + tool use.
  */
 public class ClaudeClient implements AiClient {
 
     private static final String MESSAGES_URL = "https://api.anthropic.com/v1/messages";
+    private static final String MODELS_URL = "https://api.anthropic.com/v1/models?limit=100";
     private static final String ANTHROPIC_VERSION = "2023-06-01";
     private static final int MAX_HISTORY_MESSAGES = 40;
+    private static final List<String> EFFORT_ORDER = List.of("low", "medium", "high", "xhigh", "max");
 
     private static final Gson GSON = new Gson();
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -57,10 +58,104 @@ public class ClaudeClient implements AiClient {
     }
 
     @Override
+    public CompletableFuture<ModelsResult> fetchModels(String apiKey) {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(MODELS_URL))
+                .timeout(Duration.ofSeconds(20))
+                .header("x-api-key", apiKey)
+                .header("anthropic-version", ANTHROPIC_VERSION)
+                .GET()
+                .build();
+
+        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                .thenApply(ClaudeClient::parseModelsResponse)
+                .exceptionally(ex -> new ModelsResult(List.of(), ex.getMessage()));
+    }
+
+    static ModelsResult parseModelsResponse(HttpResponse<String> response) {
+        return parseModelsJson(response.statusCode(), response.body());
+    }
+
+    static ModelsResult parseModelsJson(int code, String rawBody) {
+        String raw = rawBody == null ? "" : rawBody;
+        if (code < 200 || code >= 300) {
+            String snippet = raw.length() > 300 ? raw.substring(0, 300) + "..." : raw;
+            return new ModelsResult(List.of(), "HTTP " + code + ": " + snippet);
+        }
+        try {
+            JsonObject json = JsonParser.parseString(raw).getAsJsonObject();
+            List<ModelInfo> result = new ArrayList<>();
+            if (json.has("data") && json.get("data").isJsonArray()) {
+                for (JsonElement el : json.getAsJsonArray("data")) {
+                    if (!el.isJsonObject()) continue;
+                    JsonObject m = el.getAsJsonObject();
+                    String id = m.has("id") && !m.get("id").isJsonNull() ? m.get("id").getAsString() : "";
+                    if (id.isBlank()) continue;
+
+                    String displayName = m.has("display_name") && !m.get("display_name").isJsonNull()
+                            ? m.get("display_name").getAsString() : id;
+                    int maxTokens = m.has("max_tokens") && !m.get("max_tokens").isJsonNull()
+                            ? m.get("max_tokens").getAsInt() : 0;
+
+                    List<String> levels = parseCapabilitiesThinkingLevels(m);
+                    result.add(new ModelInfo(id, displayName, levels, maxTokens));
+                }
+            }
+            return new ModelsResult(List.copyOf(result), null);
+        } catch (Exception e) {
+            return new ModelsResult(List.of(), "Parse error: " + e.getMessage());
+        }
+    }
+
+    private static List<String> parseCapabilitiesThinkingLevels(JsonObject modelObj) {
+        List<String> levels = new ArrayList<>();
+        levels.add("default");
+        if (!modelObj.has("capabilities") || !modelObj.get("capabilities").isJsonObject()) {
+            return List.copyOf(levels);
+        }
+        JsonObject caps = modelObj.getAsJsonObject("capabilities");
+
+        boolean supportsAdaptive = false;
+        boolean supportsDisabled = false;
+        if (caps.has("thinking") && caps.get("thinking").isJsonObject()) {
+            JsonObject thinking = caps.getAsJsonObject("thinking");
+            if (thinking.has("types") && thinking.get("types").isJsonObject()) {
+                JsonObject types = thinking.getAsJsonObject("types");
+                supportsAdaptive = isCapabilitySupported(types.get("adaptive"));
+                supportsDisabled = isCapabilitySupported(types.get("disabled"));
+            }
+        }
+        if (supportsDisabled && supportsAdaptive) {
+            levels.add("off");
+        }
+        if (caps.has("effort") && caps.get("effort").isJsonObject()) {
+            JsonObject effort = caps.getAsJsonObject("effort");
+            for (String key : EFFORT_ORDER) {
+                if (isCapabilitySupported(effort.get(key))) {
+                    levels.add(key);
+                }
+            }
+        }
+        return List.copyOf(levels);
+    }
+
+    private static boolean isCapabilitySupported(JsonElement el) {
+        if (el == null || el.isJsonNull()) return false;
+        if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isBoolean()) {
+            return el.getAsBoolean();
+        }
+        if (el.isJsonObject()) {
+            JsonObject obj = el.getAsJsonObject();
+            return obj.has("supported") && !obj.get("supported").isJsonNull() && obj.get("supported").getAsBoolean();
+        }
+        return false;
+    }
+
+    @Override
     public CompletableFuture<TurnResponse> sendUserMessage(
             String apiKey,
             String model,
-            BaritonePlusConfig.ThinkingLevel thinkingLevel,
+            String thinkingLevel,
             String systemInstruction,
             String userPrompt,
             List<ToolDefinition> tools
@@ -75,7 +170,7 @@ public class ClaudeClient implements AiClient {
     public CompletableFuture<TurnResponse> sendToolResults(
             String apiKey,
             String model,
-            BaritonePlusConfig.ThinkingLevel thinkingLevel,
+            String thinkingLevel,
             String systemInstruction,
             List<ToolResult> results,
             List<ToolDefinition> tools
@@ -100,7 +195,7 @@ public class ClaudeClient implements AiClient {
     private CompletableFuture<TurnResponse> sendMessage(
             String apiKey,
             String model,
-            BaritonePlusConfig.ThinkingLevel thinkingLevel,
+            String thinkingLevel,
             String systemInstruction,
             JsonObject pendingUserMsg,
             List<ToolDefinition> tools
@@ -115,16 +210,16 @@ public class ClaudeClient implements AiClient {
             messagesSnapshot.add(pendingUserMsg);
         }
 
-        boolean includeThinking = thinkingLevel == BaritonePlusConfig.ThinkingLevel.LOW
-                || thinkingLevel == BaritonePlusConfig.ThinkingLevel.MEDIUM
-                || thinkingLevel == BaritonePlusConfig.ThinkingLevel.HIGH;
+        String level = (thinkingLevel == null || thinkingLevel.isBlank())
+                ? "default" : thinkingLevel.trim().toLowerCase(Locale.ROOT);
+        boolean includeThinking = !"default".equals(level);
 
-        JsonObject body = buildRequestBody(model, thinkingLevel, systemInstruction, messagesSnapshot, tools, includeThinking);
+        JsonObject body = buildRequestBody(model, level, systemInstruction, messagesSnapshot, tools, includeThinking);
 
         return sendHttp(apiKey, body).thenCompose(resp -> {
             if (includeThinking && resp.statusCode() == 400 && isThinkingUnsupportedError(resp.body())) {
                 JsonObject fallbackBody = buildRequestBody(
-                        model, thinkingLevel, systemInstruction, messagesSnapshot, tools, false);
+                        model, "default", systemInstruction, messagesSnapshot, tools, false);
                 return sendHttp(apiKey, fallbackBody);
             }
             return CompletableFuture.completedFuture(resp);
@@ -146,31 +241,41 @@ public class ClaudeClient implements AiClient {
 
     private static JsonObject buildRequestBody(
             String model,
-            BaritonePlusConfig.ThinkingLevel thinkingLevel,
+            String thinkingLevel,
             String systemInstruction,
             JsonArray messages,
             List<ToolDefinition> tools,
             boolean includeThinking
     ) {
+        String level = (thinkingLevel == null || thinkingLevel.isBlank())
+                ? "default" : thinkingLevel.trim().toLowerCase(Locale.ROOT);
+
         JsonObject body = new JsonObject();
         body.addProperty("model", model);
 
-        int maxTokens = switch (thinkingLevel == null ? BaritonePlusConfig.ThinkingLevel.LOW : thinkingLevel) {
-            case DEFAULT, MINIMAL -> 2048;
-            case LOW -> 4096;
-            case MEDIUM -> 8192;
-            case HIGH -> 16384;
+        int maxTokens = switch (level) {
+            case "off" -> 2048;
+            case "low", "default" -> 4096;
+            case "medium" -> 8192;
+            case "high" -> 16384;
+            default -> 32768; // xhigh, max
         };
         body.addProperty("max_tokens", maxTokens);
 
-        if (includeThinking && thinkingLevel != null) {
-            JsonObject thinking = new JsonObject();
-            thinking.addProperty("type", "adaptive");
-            body.add("thinking", thinking);
+        if (includeThinking && !"default".equals(level)) {
+            if ("off".equals(level)) {
+                JsonObject thinking = new JsonObject();
+                thinking.addProperty("type", "disabled");
+                body.add("thinking", thinking);
+            } else {
+                JsonObject thinking = new JsonObject();
+                thinking.addProperty("type", "adaptive");
+                body.add("thinking", thinking);
 
-            JsonObject outputConfig = new JsonObject();
-            outputConfig.addProperty("effort", thinkingLevel.name().toLowerCase(Locale.ROOT));
-            body.add("output_config", outputConfig);
+                JsonObject outputConfig = new JsonObject();
+                outputConfig.addProperty("effort", level);
+                body.add("output_config", outputConfig);
+            }
         }
 
         if (systemInstruction != null && !systemInstruction.isBlank()) {
@@ -267,7 +372,6 @@ public class ClaudeClient implements AiClient {
 
     private void trimHistoryLocked() {
         while (history.size() > MAX_HISTORY_MESSAGES) {
-            // Remove oldest user+assistant pair (2 messages)
             if (history.size() >= 2) {
                 history.remove(0);
                 history.remove(0);
@@ -275,7 +379,6 @@ public class ClaudeClient implements AiClient {
                 break;
             }
         }
-        // Ensure history starts with a plain text user message (never an orphaned tool_result)
         while (!history.isEmpty() && !isPlainTextUserMessage(history.get(0))) {
             history.remove(0);
         }

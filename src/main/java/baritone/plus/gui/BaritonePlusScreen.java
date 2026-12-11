@@ -4,6 +4,7 @@ import baritone.api.BaritoneAPI;
 import baritone.api.Settings;
 import baritone.api.utils.SettingsUtil;
 import baritone.plus.BaritonePlusClient;
+import baritone.plus.ai.AiClient;
 import baritone.plus.ai.AiProvider;
 import baritone.plus.ai.AiSecrets;
 import baritone.plus.config.BaritonePlusConfig;
@@ -447,6 +448,20 @@ public class BaritonePlusScreen extends Screen {
     private void buildAiTab(int centerX, int y, BaritonePlusConfig cfg) {
         int x = centerX - CONTROL_WIDTH / 2;
         AiProvider provider = cfg.aiBridge.provider != null ? cfg.aiBridge.provider : AiProvider.GEMINI;
+        boolean hasKey = AiSecrets.hasApiKey(provider);
+        List<AiClient.ModelInfo> cachedModels = BaritonePlusClient.AI_AGENT.getCachedModels(provider);
+        boolean loadingModels = BaritonePlusClient.AI_AGENT.isLoadingModels(provider);
+        String loadError = BaritonePlusClient.AI_AGENT.getModelLoadError(provider);
+
+        if (hasKey && cachedModels.isEmpty() && !loadingModels && loadError == null) {
+            BaritonePlusClient.AI_AGENT.refreshModels(provider, () -> {
+                if (this.minecraft != null) {
+                    this.minecraft.execute(this::rebuildWidgets);
+                }
+            });
+            loadingModels = true;
+        }
+
         int colW = 116;
         int colGap = 6;
 
@@ -467,28 +482,71 @@ public class BaritonePlusScreen extends Screen {
             this.rebuildWidgets();
         });
 
-        addActionRow(x + (colW + colGap) * 2, y, colW, "Thinking: " + cfg.aiBridge.thinkingLevel.name(), () -> {
-            var levels = BaritonePlusConfig.ThinkingLevel.values();
-            cfg.aiBridge.thinkingLevel = levels[(cfg.aiBridge.thinkingLevel.ordinal() + 1) % levels.length];
-            BaritonePlusConfig.save();
-            this.rebuildWidgets();
-        });
+        List<String> levels = BaritonePlusClient.AI_AGENT.getAvailableThinkingLevels(provider, cfg.aiBridge.model);
+        if (!levels.contains(cfg.aiBridge.thinkingLevel)) {
+            cfg.aiBridge.thinkingLevel = "default";
+        }
+        Button thinkingBtn = Button.builder(
+                Component.literal("Thinking: " + cfg.aiBridge.thinkingLevel),
+                btn -> {
+                    int idx = levels.indexOf(cfg.aiBridge.thinkingLevel);
+                    cfg.aiBridge.thinkingLevel = levels.get((idx + 1) % levels.size());
+                    BaritonePlusConfig.save();
+                    this.rebuildWidgets();
+                }).bounds(x + (colW + colGap) * 2, y, colW, 20).build();
+        thinkingBtn.active = levels.size() > 1;
+        this.addRenderableWidget(thinkingBtn);
         y += ROW_HEIGHT;
 
-        // Row 2: Model Cycle | Live AI Status / Stop
-        String[] models = provider.suggestedModels();
-        addActionRow(x, y, 240, "Model: " + cfg.aiBridge.model, () -> {
-            int idx = 0;
-            for (int i = 0; i < models.length; i++) {
-                if (models[i].equals(cfg.aiBridge.model)) {
-                    idx = i;
-                    break;
+        // Row 2: Dynamic Model Cycle | Refresh | Live AI Status / Stop
+        if (loadingModels) {
+            Button modelBtn = Button.builder(Component.literal("Model: §7Loading..."), btn -> {})
+                    .bounds(x, y, 212, 20).build();
+            modelBtn.active = false;
+            this.addRenderableWidget(modelBtn);
+        } else if (!hasKey) {
+            Button modelBtn = Button.builder(Component.literal("Model: §cNo Key"), btn -> {})
+                    .bounds(x, y, 212, 20).build();
+            modelBtn.active = false;
+            this.addRenderableWidget(modelBtn);
+        } else if (cachedModels.isEmpty()) {
+            String errLabel = loadError != null ? "Model: §cFetch Error" : "Model: §7None";
+            Button modelBtn = Button.builder(Component.literal(errLabel), btn -> {})
+                    .bounds(x, y, 212, 20).build();
+            modelBtn.active = false;
+            this.addRenderableWidget(modelBtn);
+        } else {
+            String currentModel = cfg.aiBridge.model.isBlank() ? "(select)" : cfg.aiBridge.model;
+            addActionRow(x, y, 212, "Model: " + currentModel, () -> {
+                int idx = -1;
+                for (int i = 0; i < cachedModels.size(); i++) {
+                    if (cachedModels.get(i).id().equals(cfg.aiBridge.model)) {
+                        idx = i;
+                        break;
+                    }
                 }
-            }
-            cfg.aiBridge.model = models[(idx + 1) % models.length];
-            BaritonePlusConfig.save();
+                AiClient.ModelInfo nextModel = cachedModels.get((idx + 1) % cachedModels.size());
+                cfg.aiBridge.model = nextModel.id();
+                if (!nextModel.thinkingLevels().contains(cfg.aiBridge.thinkingLevel)) {
+                    cfg.aiBridge.thinkingLevel = "default";
+                }
+                BaritonePlusConfig.save();
+                this.rebuildWidgets();
+            });
+        }
+
+        Button refreshBtn = Button.builder(Component.literal("↻"), btn -> {
+            BaritonePlusClient.AI_AGENT.invalidateModelCache(provider);
+            BaritonePlusClient.AI_AGENT.refreshModels(provider, () -> {
+                if (this.minecraft != null) {
+                    this.minecraft.execute(this::rebuildWidgets);
+                }
+            });
             this.rebuildWidgets();
-        });
+        }).bounds(x + 216, y, 24, 20).build();
+        refreshBtn.active = hasKey && !loadingModels;
+        this.addRenderableWidget(refreshBtn);
+
         if (BaritonePlusClient.AI_AGENT.isRunning()) {
             addActionRow(x + 246, y, 114, "§cStop AI (Running)", () -> {
                 BaritonePlusClient.AI_AGENT.stop();
@@ -521,6 +579,12 @@ public class BaritonePlusScreen extends Screen {
             if (!entered.isEmpty()) {
                 String storage = AiSecrets.saveApiKey(provider, entered);
                 aiKeyInputText = "";
+                BaritonePlusClient.AI_AGENT.invalidateModelCache(provider);
+                BaritonePlusClient.AI_AGENT.refreshModels(provider, () -> {
+                    if (this.minecraft != null) {
+                        this.minecraft.execute(this::rebuildWidgets);
+                    }
+                });
                 if (this.minecraft != null) {
                     AutoCrafter.log(this.minecraft, "Saved " + provider.displayName() + " API key (" + storage + ").");
                 }
@@ -531,6 +595,7 @@ public class BaritonePlusScreen extends Screen {
         this.addRenderableWidget(Button.builder(Component.literal("Clear"), btn -> {
             AiSecrets.clearApiKey(provider);
             aiKeyInputText = "";
+            BaritonePlusClient.AI_AGENT.invalidateModelCache(provider);
             if (this.minecraft != null) {
                 AutoCrafter.log(this.minecraft, "Cleared stored " + provider.displayName() + " API key.");
             }
