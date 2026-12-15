@@ -1,7 +1,7 @@
-### ⚙️ Projekt & Minecraft-Kompatibilität
-- Halte das Projekt stets auf der Basis der neuesten Baritone-Version aktuell.
-- Gewährleiste dabei eine bestmögliche Abwärtskompatibilität für ältere Versionen.
-- Setze auf das neue Versionsschema (ab 26.x) und die von Haus aus vollständig deobfuskierten Minecraft-JARs.
-- Halte den Code übersichtlich und die Abhängigkeiten minimal.
-- Lege die fertige neue Mod-Version (`baritone-plus-*.jar` ohne `-dev`/`-sources`) nach jedem Build/Release in den Mods-Ordner der Instanz **Fabric (Latest)** (`/home/mark/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/Fabric (Latest)/minecraft/mods/`) – inklusive passendem `baritone-api-fabric-*.jar`, falls Baritone dort fehlt (ältere `baritone-plus-*.jar` dabei ersetzen).
-- Am Ende eines Builds/Deployments darf zum schnelleren Testen direkt die PrismLauncher-Instanz **Fabric (Latest)** in die Welt **New World** („Neue Welt“) gestartet werden: `flatpak run org.prismlauncher.PrismLauncher --launch "Fabric (Latest)" --world "New World"`.
+### ⚙️ Project & Minecraft Compatibility
+- Always keep the project up to date with the latest Baritone version.
+- Maintain the best possible backward compatibility for older versions.
+- Target the new version scheme (26.x+) and the natively deobfuscated Minecraft JARs.
+- Keep the code clean and dependencies minimal.
+- After every build or release, copy the new mod JAR (`baritone-plus-*.jar` without `-dev`/`-sources`) into the **Fabric (Latest)** instance mods folder (`/home/mark/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/Fabric (Latest)/minecraft/mods/`), replacing any older `baritone-plus-*.jar` and adding a matching `baritone-api-fabric-*.jar` if Baritone is missing.
+- At the end of a build or deployment, you may launch the PrismLauncher **Fabric (Latest)** instance directly into the **New World** save for quick testing: `flatpak run org.prismlauncher.PrismLauncher --launch "Fabric (Latest)" --world "New World"`.
