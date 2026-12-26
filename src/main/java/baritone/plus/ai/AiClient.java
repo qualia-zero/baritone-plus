@@ -16,7 +16,34 @@ public interface AiClient {
 
     record ToolDefinition(String name, String description, JsonObject properties, List<String> required) {}
 
-    record TurnResponse(String outputText, List<ToolCall> toolCalls, String error) {}
+    record UsageInfo(int totalInputTokens, int cachedReadTokens, int cacheWriteTokens, int outputTokens) {
+        public static final UsageInfo EMPTY = new UsageInfo(0, 0, 0, 0);
+
+        public boolean hasData() {
+            return totalInputTokens > 0 || cachedReadTokens > 0 || cacheWriteTokens > 0 || outputTokens > 0;
+        }
+
+        public int cacheHitPercent() {
+            if (totalInputTokens <= 0) return 0;
+            return (int) Math.round((cachedReadTokens * 100.0) / totalInputTokens);
+        }
+
+        public UsageInfo add(UsageInfo other) {
+            if (other == null) return this;
+            return new UsageInfo(
+                    totalInputTokens + other.totalInputTokens,
+                    cachedReadTokens + other.cachedReadTokens,
+                    cacheWriteTokens + other.cacheWriteTokens,
+                    outputTokens + other.outputTokens
+            );
+        }
+    }
+
+    record TurnResponse(String outputText, List<ToolCall> toolCalls, String error, UsageInfo usage) {
+        public TurnResponse(String outputText, List<ToolCall> toolCalls, String error) {
+            this(outputText, toolCalls, error, null);
+        }
+    }
 
     record ModelInfo(String id, String displayName, List<String> thinkingLevels, int maxOutputTokens) {}
 

@@ -95,6 +95,7 @@ public class AiAgentManager {
     private String activeApiKey = null;
     private String activeModel = null;
     private String activeThinkingLevel = null;
+    private AiClient.UsageInfo sessionUsage = AiClient.UsageInfo.EMPTY;
     private int consecutiveErrorTurns = 0;
     private long lastChatSentMs = 0L;
 
@@ -140,7 +141,12 @@ public class AiAgentManager {
         for (AiClient c : clients.values()) {
             c.resetMemory();
         }
+        sessionUsage = AiClient.UsageInfo.EMPTY;
         clearRunState();
+    }
+
+    public AiClient.UsageInfo getSessionUsage() {
+        return sessionUsage;
     }
 
     public List<AiClient.ModelInfo> getCachedModels(AiProvider provider) {
@@ -597,6 +603,15 @@ public class AiAgentManager {
             stopBaritoneIfBusy();
             clearRunState();
             return;
+        }
+
+        if (resp.usage() != null && resp.usage().hasData()) {
+            AiClient.UsageInfo u = resp.usage();
+            sessionUsage = sessionUsage.add(u);
+            BaritonePlusClient.LOGGER.info(
+                    "AI turn usage: input={} (cached={} [{}%], write={}), output={}",
+                    u.totalInputTokens(), u.cachedReadTokens(), u.cacheHitPercent(),
+                    u.cacheWriteTokens(), u.outputTokens());
         }
 
         if (resp.outputText() != null && !resp.outputText().isBlank()) {

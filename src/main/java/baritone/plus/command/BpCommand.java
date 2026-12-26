@@ -519,11 +519,17 @@ public class BpCommand {
                                             ? "§cMissing"
                                             : "§a" + source + " §7(" + masked + ")";
                                     String modelDisplay = (ai.model == null || ai.model.isBlank()) ? "(none)" : ai.model;
+                                    var usage = BaritonePlusClient.AI_AGENT.getSessionUsage();
+                                    String cacheInfo = usage.hasData()
+                                            ? " §7| Cache: §f" + usage.cacheHitPercent() + "% §7("
+                                                    + usage.cachedReadTokens() + "/" + usage.totalInputTokens() + " in)"
+                                            : "";
                                     send(ctx.getSource(), "§7AI: " + (ai.enabled ? "§aON" : "§cOFF")
                                             + " §7| Provider: §f" + p.displayName()
                                             + " §7| Model: §f" + modelDisplay
                                             + " §7| Thinking: §f" + ai.thinkingLevel
-                                            + " §7| Key: " + keyInfo);
+                                            + " §7| Key: " + keyInfo
+                                            + cacheInfo);
                                     return 1;
                                 })))
                 .then(LiteralArgumentBuilder.<FabricClientCommandSource>literal("config")

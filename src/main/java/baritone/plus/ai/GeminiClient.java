@@ -368,9 +368,33 @@ public class GeminiClient implements AiClient {
                 lastInteractionId = id;
             }
 
-            return new TurnResponse(textOut.toString().trim(), calls, null);
+            UsageInfo usage = parseUsage(json);
+            return new TurnResponse(textOut.toString().trim(), calls, null, usage);
         } catch (Exception e) {
             return new TurnResponse(null, List.of(), "Parse error: " + e.getMessage());
         }
+    }
+
+    static UsageInfo parseUsage(JsonObject json) {
+        if (json == null || !json.has("usage") || !json.get("usage").isJsonObject()) {
+            return null;
+        }
+        JsonObject u = json.getAsJsonObject("usage");
+        int totalInput = firstInt(u, "total_input_tokens", "input_tokens");
+        int cachedRead = firstInt(u, "total_cached_tokens", "cached_tokens");
+        int cacheWrite = firstInt(u, "total_cache_write_tokens", "cache_write_tokens");
+        int output = firstInt(u, "total_output_tokens", "output_tokens");
+        UsageInfo info = new UsageInfo(totalInput, cachedRead, cacheWrite, output);
+        return info.hasData() ? info : null;
+    }
+
+    private static int firstInt(JsonObject obj, String primary, String fallback) {
+        if (obj.has(primary) && !obj.get(primary).isJsonNull() && obj.get(primary).isJsonPrimitive()) {
+            return Math.max(0, obj.get(primary).getAsInt());
+        }
+        if (obj.has(fallback) && !obj.get(fallback).isJsonNull() && obj.get(fallback).isJsonPrimitive()) {
+            return Math.max(0, obj.get(fallback).getAsInt());
+        }
+        return 0;
     }
 }

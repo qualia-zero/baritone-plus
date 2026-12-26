@@ -226,17 +226,28 @@ public class ClaudeClient implements AiClient {
         String level = (thinkingLevel == null || thinkingLevel.isBlank())
                 ? "default" : thinkingLevel.trim().toLowerCase(Locale.ROOT);
         boolean includeThinking = !"default".equals(level);
+        boolean includeCacheControl = true;
 
         JsonObject body = buildRequestBody(
                 model, level, systemInstruction, messagesSnapshot, tools, includeThinking,
-                modelMaxTokens.getOrDefault(model, 0));
+                includeCacheControl, modelMaxTokens.getOrDefault(model, 0));
 
         return sendHttp(apiKey, body).thenCompose(resp -> {
-            if (includeThinking && resp.statusCode() == 400 && isThinkingUnsupportedError(resp.body())) {
-                JsonObject fallbackBody = buildRequestBody(
-                        model, "default", systemInstruction, messagesSnapshot, tools, false,
-                        modelMaxTokens.getOrDefault(model, 0));
-                return sendHttp(apiKey, fallbackBody);
+            if (resp.statusCode() == 400) {
+                boolean dropThinking = includeThinking && isThinkingUnsupportedError(resp.body());
+                boolean dropCache = includeCacheControl && isCacheControlUnsupportedError(resp.body());
+                if (dropThinking || dropCache) {
+                    JsonObject fallbackBody = buildRequestBody(
+                            model,
+                            dropThinking ? "default" : level,
+                            systemInstruction,
+                            messagesSnapshot,
+                            tools,
+                            includeThinking && !dropThinking,
+                            !dropCache,
+                            modelMaxTokens.getOrDefault(model, 0));
+                    return sendHttp(apiKey, fallbackBody);
+                }
             }
             return CompletableFuture.completedFuture(resp);
         }).thenApply(resp -> parseResponse(resp, reqGen, pendingUserMsg))
@@ -255,13 +266,14 @@ public class ClaudeClient implements AiClient {
         return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
     }
 
-    private static JsonObject buildRequestBody(
+    static JsonObject buildRequestBody(
             String model,
             String thinkingLevel,
             String systemInstruction,
             JsonArray messages,
             List<ToolDefinition> tools,
             boolean includeThinking,
+            boolean includeCacheControl,
             int modelMaxOutputTokens
     ) {
         String level = (thinkingLevel == null || thinkingLevel.isBlank())
@@ -296,6 +308,12 @@ public class ClaudeClient implements AiClient {
                 outputConfig.addProperty("effort", level);
                 body.add("output_config", outputConfig);
             }
+        }
+
+        if (includeCacheControl) {
+            JsonObject cacheControl = new JsonObject();
+            cacheControl.addProperty("type", "ephemeral");
+            body.add("cache_control", cacheControl);
         }
 
         if (systemInstruction != null && !systemInstruction.isBlank()) {
@@ -335,6 +353,32 @@ public class ClaudeClient implements AiClient {
         if (rawBody == null) return false;
         String lower = rawBody.toLowerCase(Locale.ROOT);
         return lower.contains("thinking") || lower.contains("output_config");
+    }
+
+    private static boolean isCacheControlUnsupportedError(String rawBody) {
+        if (rawBody == null) return false;
+        return rawBody.toLowerCase(Locale.ROOT).contains("cache_control");
+    }
+
+    static UsageInfo parseUsage(JsonObject json) {
+        if (json == null || !json.has("usage") || !json.get("usage").isJsonObject()) {
+            return null;
+        }
+        JsonObject u = json.getAsJsonObject("usage");
+        int uncachedInput = getInt(u, "input_tokens");
+        int cacheRead = getInt(u, "cache_read_input_tokens");
+        int cacheWrite = getInt(u, "cache_creation_input_tokens");
+        int output = getInt(u, "output_tokens");
+        int totalInput = uncachedInput + cacheRead + cacheWrite;
+        UsageInfo info = new UsageInfo(totalInput, cacheRead, cacheWrite, output);
+        return info.hasData() ? info : null;
+    }
+
+    private static int getInt(JsonObject obj, String key) {
+        if (obj.has(key) && !obj.get(key).isJsonNull() && obj.get(key).isJsonPrimitive()) {
+            return Math.max(0, obj.get(key).getAsInt());
+        }
+        return 0;
     }
 
     private TurnResponse parseResponse(HttpResponse<String> response, long reqGen, JsonObject pendingUserMsg) {
@@ -384,7 +428,8 @@ public class ClaudeClient implements AiClient {
                 }
             }
 
-            return new TurnResponse(textOut.toString().trim(), calls, null);
+            UsageInfo usage = parseUsage(json);
+            return new TurnResponse(textOut.toString().trim(), calls, null, usage);
         } catch (Exception e) {
             return new TurnResponse(null, List.of(), "Parse error: " + e.getMessage());
         }
