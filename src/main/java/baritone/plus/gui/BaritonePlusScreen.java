@@ -11,10 +11,13 @@ import baritone.plus.config.BaritonePlusConfig;
 import baritone.plus.task.CraftingTask;
 import baritone.plus.util.AutoCrafter;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
+import net.minecraft.util.FormattedCharSequence;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -79,6 +82,8 @@ public class BaritonePlusScreen extends Screen {
     private String modelSearchText = "";
     private int modelPickerPage = 0;
     private boolean refocusModelSearch = false;
+    private final List<AbstractWidget> modelPickerWidgets = new ArrayList<>();
+    private boolean confirmResetDefaults = false;
 
     // Persisted Baritone tab state
     private boolean showModifiedBaritoneOnly = false;
@@ -109,13 +114,16 @@ public class BaritonePlusScreen extends Screen {
         super.init();
 
         int centerX = this.width / 2;
-        int tabWidth = 68;
         int tabGap = 4;
-        int totalTabsWidth = Tab.values().length * tabWidth + (Tab.values().length - 1) * tabGap;
+        int tabCount = Tab.values().length;
+        int tabWidth = Math.min(68, Math.max(46, (this.width - 16 - (tabCount - 1) * tabGap) / tabCount));
+        int totalTabsWidth = tabCount * tabWidth + (tabCount - 1) * tabGap;
         int tabStartX = centerX - totalTabsWidth / 2;
         int tabY = 28;
 
-        for (int i = 0; i < Tab.values().length; i++) {
+        modelPickerWidgets.clear();
+
+        for (int i = 0; i < tabCount; i++) {
             Tab tab = Tab.values()[i];
             String label = (tab == activeTab) ? "§b[" + tab.label + "]" : tab.label;
             Button tabBtn = Button.builder(Component.literal(label), btn -> {
@@ -123,6 +131,7 @@ public class BaritonePlusScreen extends Screen {
                 this.aiKeyInputText = "";
                 this.showModelPicker = false;
                 this.refocusModelSearch = false;
+                this.confirmResetDefaults = false;
                 this.rebuildWidgets();
             }).bounds(tabStartX + i * (tabWidth + tabGap), tabY, tabWidth, 20).build();
             this.addRenderableWidget(tabBtn);
@@ -147,12 +156,9 @@ public class BaritonePlusScreen extends Screen {
                             cfg.applyProfile(next);
                             this.rebuildWidgets();
                         });
-                y = addToggleRow(contentX, y, FULL_WIDTH, "Beta Features",
+                addToggleRow(contentX, y, FULL_WIDTH, "Beta Features",
                         () -> cfg.general.betaFeatures,
                         val -> cfg.general.betaFeatures = val);
-                addToggleRow(contentX, y, FULL_WIDTH, "Debug Logging",
-                        () -> cfg.general.debugLogging,
-                        val -> cfg.general.debugLogging = val);
             }
             case COMBAT -> buildCombatTab(centerX, y, cfg);
             case CONTAINER_CHAT -> {
@@ -171,7 +177,14 @@ public class BaritonePlusScreen extends Screen {
 
         int footerY = this.height - 28;
         int footerBtnWidth = 124;
-        this.addRenderableWidget(Button.builder(Component.literal("Reset Defaults"), btn -> {
+        String resetLabel = confirmResetDefaults ? "§cConfirm Reset?" : "Reset Defaults";
+        this.addRenderableWidget(Button.builder(Component.literal(resetLabel), btn -> {
+            if (!confirmResetDefaults) {
+                confirmResetDefaults = true;
+                this.rebuildWidgets();
+                return;
+            }
+            confirmResetDefaults = false;
             BaritonePlusConfig.resetDefaults();
             this.rebuildWidgets();
         }).bounds(centerX - footerBtnWidth - 6, footerY, footerBtnWidth, 20).build());
@@ -456,7 +469,19 @@ public class BaritonePlusScreen extends Screen {
     private void buildAiTab(int centerX, int y, BaritonePlusConfig cfg) {
         int x = centerX - CONTROL_WIDTH / 2;
         AiProvider provider = cfg.aiBridge.provider != null ? cfg.aiBridge.provider : AiProvider.GEMINI;
-        boolean hasKey = AiSecrets.hasApiKey(provider);
+        boolean keyCacheLoaded = AiSecrets.isCacheLoaded(provider);
+        String source = AiSecrets.peekKeySource(provider);
+        String masked = AiSecrets.peekMaskedKey(provider);
+        boolean hasKey = keyCacheLoaded && !"Missing".equals(source);
+
+        if (!keyCacheLoaded) {
+            AiSecrets.prefetchAsync(provider, () -> {
+                if (this.minecraft != null) {
+                    this.minecraft.execute(this::rebuildWidgets);
+                }
+            });
+        }
+
         List<AiClient.ModelInfo> cachedModels = BaritonePlusClient.AI_AGENT.getCachedModels(provider);
         boolean loadingModels = BaritonePlusClient.AI_AGENT.isLoadingModels(provider);
         String loadError = BaritonePlusClient.AI_AGENT.getModelLoadError(provider);
@@ -489,6 +514,7 @@ public class BaritonePlusScreen extends Screen {
         addActionRow(x + colW + colGap, y, colW, "Provider: " + provider.displayName(), () -> {
             AiProvider[] providers = AiProvider.values();
             AiProvider next = providers[(provider.ordinal() + 1) % providers.length];
+            BaritonePlusClient.AI_AGENT.stop();
             cfg.setAiProvider(next);
             BaritonePlusClient.AI_AGENT.resetMemory();
             aiKeyInputText = "";
@@ -512,7 +538,7 @@ public class BaritonePlusScreen extends Screen {
         y += ROW_HEIGHT;
 
         // Row 2: Dynamic Model Menu | Live AI Status / Stop
-        if (loadingModels) {
+        if (!keyCacheLoaded || loadingModels) {
             Button modelBtn = Button.builder(Component.literal("Model: §7Loading..."), btn -> {})
                     .bounds(x, y, 240, 20).build();
             modelBtn.active = false;
@@ -561,9 +587,11 @@ public class BaritonePlusScreen extends Screen {
                 aiPromptText, s -> aiPromptText = s, "Ask AI",
                 val -> BaritonePlusClient.AI_AGENT.ask(this.minecraft, val));
 
-        // Row 4: Secure API Key input (bypasses chat history) + Save Key + Clear
+        // Row 4: Secure masked API Key input (bypasses chat history) + Save Key + Clear
         EditBox keyBox = new EditBox(this.font, x, y, 212, 20, Component.literal("API Key"));
         keyBox.setMaxLength(256);
+        keyBox.addFormatter((text, offset) ->
+                FormattedCharSequence.forward("*".repeat(text.length()), Style.EMPTY));
         keyBox.setValue(aiKeyInputText);
         keyBox.setHint(Component.literal("Paste " + provider.displayName() + " API key..."));
         keyBox.setResponder(s -> aiKeyInputText = s);
@@ -611,11 +639,14 @@ public class BaritonePlusScreen extends Screen {
         y += ROW_HEIGHT;
 
         // Row 6: Key Status | Reset Memory
-        String source = AiSecrets.getKeySource(provider);
-        String masked = AiSecrets.getMaskedKey(provider);
-        String keyStatus = "Missing".equals(source)
-                ? "Key: §cMissing"
-                : "Key: §a" + source + " §7(" + masked + ")";
+        String keyStatus;
+        if (!keyCacheLoaded) {
+            keyStatus = "Key: §7Loading...";
+        } else if ("Missing".equals(source)) {
+            keyStatus = "Key: §cMissing";
+        } else {
+            keyStatus = "Key: §a" + source + " §7(" + masked + ")";
+        }
         Button keyBtn = Button.builder(Component.literal(keyStatus), btn -> {})
                 .bounds(x, y, 240, 20).build();
         keyBtn.active = false;
@@ -639,8 +670,9 @@ public class BaritonePlusScreen extends Screen {
             boolean loadingModels
     ) {
         int x = centerX - CONTROL_WIDTH / 2;
+        int listY = y + ROW_HEIGHT;
 
-        // Row 1: Search box | Reload | Back
+        // Row 1: Search box | Reload | Back (kept mounted while filtering to preserve cursor & focus)
         EditBox searchBox = new EditBox(this.font, x, y, 236, 20, Component.literal("Search Models"));
         searchBox.setMaxLength(100);
         searchBox.setValue(modelSearchText);
@@ -649,8 +681,7 @@ public class BaritonePlusScreen extends Screen {
             if (!s.equals(modelSearchText)) {
                 modelSearchText = s;
                 modelPickerPage = 0;
-                refocusModelSearch = true;
-                this.rebuildWidgets();
+                populateAiModelPickerList(x, listY, cfg, cachedModels, loadingModels);
             }
         });
         this.addRenderableWidget(searchBox);
@@ -678,7 +709,22 @@ public class BaritonePlusScreen extends Screen {
             refocusModelSearch = false;
             this.rebuildWidgets();
         }).bounds(x + 302, y, 58, 20).build());
-        y += ROW_HEIGHT;
+
+        populateAiModelPickerList(x, listY, cfg, cachedModels, loadingModels);
+    }
+
+    private void populateAiModelPickerList(
+            int x,
+            int listStartY,
+            BaritonePlusConfig cfg,
+            List<AiClient.ModelInfo> cachedModels,
+            boolean loadingModels
+    ) {
+        int y = listStartY;
+        for (AbstractWidget w : modelPickerWidgets) {
+            this.removeWidget(w);
+        }
+        modelPickerWidgets.clear();
 
         String query = modelSearchText.trim().toLowerCase(Locale.ROOT);
         List<AiClient.ModelInfo> filtered = new ArrayList<>();
@@ -695,7 +741,7 @@ public class BaritonePlusScreen extends Screen {
                     Component.literal(loadingModels ? "Loading models..." : "No matching models found."),
                     btn -> {}).bounds(x, y, CONTROL_WIDTH, 20).build();
             emptyBtn.active = false;
-            this.addRenderableWidget(emptyBtn);
+            modelPickerWidgets.add(this.addRenderableWidget(emptyBtn));
             return;
         }
 
@@ -713,7 +759,7 @@ public class BaritonePlusScreen extends Screen {
             boolean selected = m.id().equals(cfg.aiBridge.model);
             String prefix = selected ? "§a✓ " : "§f";
             String idDisplay = m.id().length() > 48 ? m.id().substring(0, 45) + "..." : m.id();
-            this.addRenderableWidget(Button.builder(
+            Button modelBtn = Button.builder(
                     Component.literal(prefix + idDisplay),
                     btn -> {
                         cfg.aiBridge.model = m.id();
@@ -724,30 +770,31 @@ public class BaritonePlusScreen extends Screen {
                         showModelPicker = false;
                         refocusModelSearch = false;
                         this.rebuildWidgets();
-                    }).bounds(x, y, CONTROL_WIDTH, 20).build());
+                    }).bounds(x, y, CONTROL_WIDTH, 20).build();
+            modelPickerWidgets.add(this.addRenderableWidget(modelBtn));
             y += ROW_HEIGHT;
         }
 
         if (totalPages > 1) {
             Button prev = Button.builder(Component.literal("< Prev"), btn -> {
                 modelPickerPage = Math.max(0, modelPickerPage - 1);
-                this.rebuildWidgets();
+                populateAiModelPickerList(x, listStartY, cfg, cachedModels, loadingModels);
             }).bounds(x, y, 90, 20).build();
             prev.active = modelPickerPage > 0;
-            this.addRenderableWidget(prev);
+            modelPickerWidgets.add(this.addRenderableWidget(prev));
 
             Button pageLabel = Button.builder(
                     Component.literal("Page " + (modelPickerPage + 1) + "/" + totalPages + " (" + filtered.size() + ")"),
                     btn -> {}).bounds(x + 94, y, 172, 20).build();
             pageLabel.active = false;
-            this.addRenderableWidget(pageLabel);
+            modelPickerWidgets.add(this.addRenderableWidget(pageLabel));
 
             Button next = Button.builder(Component.literal("Next >"), btn -> {
                 modelPickerPage = Math.min(totalPages - 1, modelPickerPage + 1);
-                this.rebuildWidgets();
+                populateAiModelPickerList(x, listStartY, cfg, cachedModels, loadingModels);
             }).bounds(x + 270, y, 90, 20).build();
             next.active = modelPickerPage < totalPages - 1;
-            this.addRenderableWidget(next);
+            modelPickerWidgets.add(this.addRenderableWidget(next));
         }
     }
 
@@ -839,16 +886,11 @@ public class BaritonePlusScreen extends Screen {
         // Row 3
         addToggleRow(leftX, y, subWidth, "Target Players",
                 () -> cfg.combat.targetPlayers, val -> cfg.combat.targetPlayers = val);
-        addActionRow(rightX, y, subWidth,
-                "Rotation: " + cfg.combat.rotationMode.name(),
-                () -> {
-                    cfg.combat.rotationMode =
-                            cfg.combat.rotationMode == BaritonePlusConfig.RotationMode.SERVER_SILENT
-                                    ? BaritonePlusConfig.RotationMode.CLIENT
-                                    : BaritonePlusConfig.RotationMode.SERVER_SILENT;
-                    BaritonePlusConfig.save();
-                    this.rebuildWidgets();
-                });
+        Button rotBtn = Button.builder(
+                Component.literal("Rotation: " + cfg.combat.rotationMode.name()),
+                btn -> {}).bounds(rightX, y, subWidth, 20).build();
+        rotBtn.active = false;
+        this.addRenderableWidget(rotBtn);
         y += ROW_HEIGHT;
 
         // Row 4
@@ -948,7 +990,7 @@ public class BaritonePlusScreen extends Screen {
         aiKeyInputText = "";
         showModelPicker = false;
         refocusModelSearch = false;
-        BaritonePlusConfig.save();
+        confirmResetDefaults = false;
         if (this.minecraft != null) {
             this.minecraft.gui.setScreen(parent);
         }

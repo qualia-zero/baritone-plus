@@ -1,11 +1,10 @@
 package baritone.plus.task;
 
-import baritone.plus.BaritonePlusClient;
-import baritone.plus.util.AutoCrafter;
 import baritone.api.IBaritone;
-import baritone.api.utils.Helper;
+import baritone.plus.BaritonePlusClient;
+import baritone.plus.config.BaritonePlusConfig;
+import baritone.plus.util.AutoCrafter;
 import net.minecraft.client.Minecraft;
-import net.minecraft.network.chat.Component;
 
 public class SmeltAction implements Action {
 
@@ -14,41 +13,63 @@ public class SmeltAction implements Action {
     private final String fuel;
     private final int fuelAmount;
 
+    private int remainingItems;
+    private int remainingFuel;
+    private boolean hasLogged = false;
+
     public SmeltAction(String item, int amount, String fuel, int fuelAmount) {
         this.item = item;
         this.amount = amount;
         this.fuel = fuel;
         this.fuelAmount = fuelAmount;
+        this.remainingItems = amount;
+        this.remainingFuel = fuelAmount;
     }
 
     @Override
     public void execute(Minecraft client, IBaritone baritone) {
         if (!AutoCrafter.isFurnaceScreenOpen(client)) {
-            AutoCrafter.log(client, "Error: Furnace screen not open!");
+            AutoCrafter.log(client, "§cError: Furnace screen not open!");
             BaritonePlusClient.TASK_MANAGER.failTask();
             return;
         }
+        hasLogged = true;
+
+        int pace = Math.max(2, BaritonePlusConfig.get().container.clickDelayTicks);
 
         // Furnace slots:
-        // 0: Ingredient
-        // 1: Fuel
-        // 2: Result
-        // 3-38: Inventory
-
-        for (int i = 0; i < amount; i++) {
-            AutoCrafter.moveItemToSlot(client, item, 3, 39, 0);
+        // 0: Ingredient, 1: Fuel, 2: Result, 3-38: Inventory
+        if (remainingItems > 0) {
+            if (!AutoCrafter.moveItemToSlot(client, item, 3, 39, 0)) {
+                AutoCrafter.log(client, "§cError: Missing smelting ingredient: " + item);
+                BaritonePlusClient.TASK_MANAGER.replanCurrentTask(client, "missing " + item);
+                return;
+            }
+            remainingItems--;
+        } else if (remainingFuel > 0) {
+            if (!AutoCrafter.moveItemToSlot(client, fuel, 3, 39, 1)) {
+                AutoCrafter.log(client, "§cError: Missing smelting fuel: " + fuel);
+                BaritonePlusClient.TASK_MANAGER.replanCurrentTask(client, "missing " + fuel);
+                return;
+            }
+            remainingFuel--;
         }
-        for (int i = 0; i < fuelAmount; i++) {
-            AutoCrafter.moveItemToSlot(client, fuel, 3, 39, 1);
-        }
 
-        // We can't instantly take result, smelting takes time.
-        // A full implementation would wait for the progress bar to finish.
-        // For now, we assume the user/task manager handles the wait or takes it later.
+        if (remainingItems > 0 || remainingFuel > 0) {
+            BaritonePlusClient.TASK_MANAGER.prependAction(this);
+            BaritonePlusClient.TASK_MANAGER.setTickDelay(pace);
+        } else {
+            BaritonePlusClient.TASK_MANAGER.setTickDelay(pace);
+        }
     }
 
     @Override
     public String getDescription() {
         return "Smelting " + amount + "x " + item;
+    }
+
+    @Override
+    public boolean shouldLog() {
+        return !hasLogged;
     }
 }

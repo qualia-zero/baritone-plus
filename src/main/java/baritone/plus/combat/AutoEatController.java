@@ -8,7 +8,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.inventory.ContainerInput;
@@ -119,7 +118,7 @@ public class AutoEatController {
         if (pausedBaritone) {
             pausedBaritone = false;
             IBaritone baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
-            if (baritone != null) {
+            if (baritone != null && AutoCrafter.isBaritoneBusy(baritone)) {
                 baritone.getCommandManager().execute("resume");
             }
         }
@@ -135,21 +134,15 @@ public class AutoEatController {
             activeSlot = slot;
             return true;
         }
-        // Main inventory slot (9..35): move to an empty hotbar slot
-        int emptyHotbar = -1;
-        for (int i = 0; i < 9; i++) {
-            if (client.player.getInventory().getItem(i).isEmpty()) {
-                emptyHotbar = i;
-                break;
-            }
-        }
-        if (emptyHotbar == -1 || client.player.inventoryMenu == null) {
+        // Main inventory slot (9..35): swap into an empty or safe hotbar slot
+        if (client.player.inventoryMenu == null) {
             return false;
         }
+        int targetHotbar = AutoCrafter.findBestHotbarSlotToSwap(client);
         int syncId = client.player.inventoryMenu.containerId;
-        AutoCrafter.clickSlot(client, syncId, slot, emptyHotbar, ContainerInput.SWAP);
-        client.player.getInventory().setSelectedSlot(emptyHotbar);
-        activeSlot = emptyHotbar;
+        AutoCrafter.clickSlot(client, syncId, slot, targetHotbar, ContainerInput.SWAP);
+        client.player.getInventory().setSelectedSlot(targetHotbar);
+        activeSlot = targetHotbar;
         return true;
     }
 
@@ -222,15 +215,6 @@ public class AutoEatController {
     }
 
     private boolean isBaritoneActive() {
-        IBaritone baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
-        return baritone != null && (
-                baritone.getPathingBehavior().isPathing()
-                        || baritone.getMineProcess().isActive()
-                        || baritone.getFollowProcess().isActive()
-                        || baritone.getCustomGoalProcess().isActive()
-                        || baritone.getBuilderProcess().isActive()
-                        || baritone.getExploreProcess().isActive()
-                        || baritone.getFarmProcess().isActive()
-        );
+        return AutoCrafter.isBaritoneBusy();
     }
 }

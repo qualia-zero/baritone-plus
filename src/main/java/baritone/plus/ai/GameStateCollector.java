@@ -1,10 +1,9 @@
 package baritone.plus.ai;
 
-import baritone.api.BaritoneAPI;
-import baritone.api.IBaritone;
 import baritone.plus.BaritonePlusClient;
 import baritone.plus.config.BaritonePlusConfig;
 import baritone.plus.network.ChatTracker;
+import baritone.plus.util.AutoCrafter;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
@@ -49,17 +48,7 @@ public class GameStateCollector {
         root.addProperty("foodLevel", client.player.getFoodData().getFoodLevel());
         root.addProperty("dimension", client.level.dimension().identifier().toString());
 
-        IBaritone baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
-        boolean baritoneBusy = baritone != null && (
-                baritone.getPathingBehavior().isPathing()
-                        || baritone.getMineProcess().isActive()
-                        || baritone.getFollowProcess().isActive()
-                        || baritone.getCustomGoalProcess().isActive()
-                        || baritone.getBuilderProcess().isActive()
-                        || baritone.getExploreProcess().isActive()
-                        || baritone.getFarmProcess().isActive()
-        );
-        root.addProperty("baritoneBusy", baritoneBusy);
+        root.addProperty("baritoneBusy", AutoCrafter.isBaritoneBusy());
         root.addProperty("baritonePlusTask", BaritonePlusClient.TASK_MANAGER.getStatusSummary());
 
         // Combat & Defense state

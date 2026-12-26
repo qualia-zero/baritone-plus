@@ -14,7 +14,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Lightweight async REST client for Anthropic's Claude Messages & Models APIs.
@@ -35,6 +37,7 @@ public class ClaudeClient implements AiClient {
 
     private final Object historyLock = new Object();
     private final List<JsonObject> history = new ArrayList<>();
+    private final Map<String, Integer> modelMaxTokens = new ConcurrentHashMap<>();
     private long memoryGen = 0L;
 
     @Override
@@ -69,6 +72,16 @@ public class ClaudeClient implements AiClient {
 
         return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
                 .thenApply(ClaudeClient::parseModelsResponse)
+                .thenApply(res -> {
+                    if (res.error() == null) {
+                        for (ModelInfo info : res.models()) {
+                            if (info.maxOutputTokens() > 0) {
+                                modelMaxTokens.put(info.id(), info.maxOutputTokens());
+                            }
+                        }
+                    }
+                    return res;
+                })
                 .exceptionally(ex -> new ModelsResult(List.of(), ex.getMessage()));
     }
 
@@ -214,12 +227,15 @@ public class ClaudeClient implements AiClient {
                 ? "default" : thinkingLevel.trim().toLowerCase(Locale.ROOT);
         boolean includeThinking = !"default".equals(level);
 
-        JsonObject body = buildRequestBody(model, level, systemInstruction, messagesSnapshot, tools, includeThinking);
+        JsonObject body = buildRequestBody(
+                model, level, systemInstruction, messagesSnapshot, tools, includeThinking,
+                modelMaxTokens.getOrDefault(model, 0));
 
         return sendHttp(apiKey, body).thenCompose(resp -> {
             if (includeThinking && resp.statusCode() == 400 && isThinkingUnsupportedError(resp.body())) {
                 JsonObject fallbackBody = buildRequestBody(
-                        model, "default", systemInstruction, messagesSnapshot, tools, false);
+                        model, "default", systemInstruction, messagesSnapshot, tools, false,
+                        modelMaxTokens.getOrDefault(model, 0));
                 return sendHttp(apiKey, fallbackBody);
             }
             return CompletableFuture.completedFuture(resp);
@@ -245,7 +261,8 @@ public class ClaudeClient implements AiClient {
             String systemInstruction,
             JsonArray messages,
             List<ToolDefinition> tools,
-            boolean includeThinking
+            boolean includeThinking,
+            int modelMaxOutputTokens
     ) {
         String level = (thinkingLevel == null || thinkingLevel.isBlank())
                 ? "default" : thinkingLevel.trim().toLowerCase(Locale.ROOT);
@@ -260,6 +277,9 @@ public class ClaudeClient implements AiClient {
             case "high" -> 16384;
             default -> 32768; // xhigh, max
         };
+        if (modelMaxOutputTokens > 0 && maxTokens > modelMaxOutputTokens) {
+            maxTokens = modelMaxOutputTokens;
+        }
         body.addProperty("max_tokens", maxTokens);
 
         if (includeThinking && !"default".equals(level)) {
@@ -370,18 +390,27 @@ public class ClaudeClient implements AiClient {
         }
     }
 
-    private void trimHistoryLocked() {
-        while (history.size() > MAX_HISTORY_MESSAGES) {
-            if (history.size() >= 2) {
-                history.remove(0);
-                history.remove(0);
-            } else {
+    static void trimHistory(List<JsonObject> history, int maxMessages) {
+        while (history.size() > maxMessages) {
+            if (history.size() <= 2) {
                 break;
+            }
+            // Keep the opening plain-text user goal when trimming a long tool-call chain
+            if (isPlainTextUserMessage(history.get(0)) && !isPlainTextUserMessage(history.get(2))) {
+                history.remove(1);
+                history.remove(1);
+            } else {
+                history.remove(0);
+                history.remove(0);
             }
         }
         while (!history.isEmpty() && !isPlainTextUserMessage(history.get(0))) {
             history.remove(0);
         }
+    }
+
+    private void trimHistoryLocked() {
+        trimHistory(history, MAX_HISTORY_MESSAGES);
     }
 
     private static boolean isPlainTextUserMessage(JsonObject msg) {

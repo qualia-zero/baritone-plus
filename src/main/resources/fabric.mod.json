@@ -3,14 +3,13 @@
   "id": "baritone_plus",
   "version": "${version}",
   "name": "Baritone+",
-  "description": "An addon for Baritone providing advanced autocrafting logic.",
+  "description": "An addon for Baritone with automated crafting and smelting pipelines, standalone Auto-Eat/Auto-Shield/Combat, a native config & control GUI, and an optional multi-provider AI orchestrator.",
   "authors": [
     "qualia-zero"
   ],
   "contact": {},
   "license": "GPL-3.0-only",
-  "icon": "assets/baritone_plus/icon.png",
-  "environment": "*",
+  "environment": "client",
   "entrypoints": {
     "client": [
       "baritone.plus.BaritonePlusClient"

@@ -55,5 +55,4 @@ Thumbs.db
 
 # Local Reference Repositories (NEVER commit)
 references/
-orchestrator/.env
 

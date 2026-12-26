@@ -32,8 +32,7 @@ public class BaritonePlusConfig {
     }
 
     public enum RotationMode {
-        CLIENT,
-        SERVER_SILENT
+        CLIENT
     }
 
     public enum FoodPriority {
@@ -57,7 +56,6 @@ public class BaritonePlusConfig {
 
     public static class GeneralConfig {
         public boolean betaFeatures = false;
-        public boolean debugLogging = false;
         public AntiCheatProfile antiCheatProfile = AntiCheatProfile.VANILLA;
     }
 
@@ -66,7 +64,7 @@ public class BaritonePlusConfig {
         public boolean autoShield = true;
         public double fleeHealthThreshold = 6.0;
         public double attackRange = 3.0;
-        public RotationMode rotationMode = RotationMode.SERVER_SILENT;
+        public RotationMode rotationMode = RotationMode.CLIENT;
         public double maxTurnSpeedDegPerTick = 45.0;
         public boolean respectAttackCooldown = true;
         public boolean targetHostiles = true;
@@ -91,9 +89,6 @@ public class BaritonePlusConfig {
 
     public static class ContainerConfig {
         public int clickDelayTicks = 2;
-        public List<String> protectedItems = new ArrayList<>(List.of(
-                "diamond_pickaxe", "netherite_pickaxe", "shield", "totem_of_undying"
-        ));
     }
 
     public static class ChatConfig {
@@ -106,9 +101,6 @@ public class BaritonePlusConfig {
         public AiProvider provider = AiProvider.GEMINI;
         public String model = "";
         public String thinkingLevel = "default";
-        public String host = "127.0.0.1";
-        public int port = 8765;
-        public int snapshotIntervalTicks = 20;
         public boolean allowChatSend = false;
         public boolean allowGuiInteraction = true;
         public boolean allowCombatOverride = true;
@@ -159,13 +151,13 @@ public class BaritonePlusConfig {
         general.antiCheatProfile = profile;
         switch (profile) {
             case VANILLA -> {
-                combat.rotationMode = RotationMode.SERVER_SILENT;
+                combat.rotationMode = RotationMode.CLIENT;
                 combat.maxTurnSpeedDegPerTick = 90.0;
                 combat.attackRange = 4.0;
                 container.clickDelayTicks = 1;
             }
             case STRICT -> {
-                combat.rotationMode = RotationMode.SERVER_SILENT;
+                combat.rotationMode = RotationMode.CLIENT;
                 combat.maxTurnSpeedDegPerTick = 30.0;
                 combat.attackRange = 3.0;
                 combat.respectAttackCooldown = true;
@@ -180,7 +172,7 @@ public class BaritonePlusConfig {
         if (general.antiCheatProfile == null) general.antiCheatProfile = AntiCheatProfile.VANILLA;
 
         if (combat == null) combat = new CombatConfig();
-        if (combat.rotationMode == null) combat.rotationMode = RotationMode.SERVER_SILENT;
+        if (combat.rotationMode == null) combat.rotationMode = RotationMode.CLIENT;
 
         if (autoEat == null) autoEat = new AutoEatConfig();
         if (autoEat.thresholdMode == null) autoEat.thresholdMode = ThresholdMode.ANY;
@@ -194,11 +186,6 @@ public class BaritonePlusConfig {
         }
 
         if (container == null) container = new ContainerConfig();
-        if (container.protectedItems == null) {
-            container.protectedItems = new ArrayList<>(List.of(
-                    "diamond_pickaxe", "netherite_pickaxe", "shield", "totem_of_undying"
-            ));
-        }
 
         if (chat == null) chat = new ChatConfig();
         if (aiBridge == null) aiBridge = new AiBridgeConfig();
@@ -209,7 +196,6 @@ public class BaritonePlusConfig {
         } else {
             aiBridge.thinkingLevel = aiBridge.thinkingLevel.trim().toLowerCase(Locale.ROOT);
         }
-        if (aiBridge.host == null || aiBridge.host.isBlank()) aiBridge.host = "127.0.0.1";
     }
 
     public void setAiProvider(AiProvider next) {

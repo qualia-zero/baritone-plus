@@ -35,15 +35,18 @@ public class CombatController {
         }
 
         // Pause shield/combat while AutoEat is actively eating
-        if (BaritonePlusClient.AUTO_EAT.isEating() && BaritonePlusConfig.get().autoEat.pauseCombat) {
+        boolean isEating = BaritonePlusClient.AUTO_EAT.isEating();
+        if (isEating && BaritonePlusConfig.get().autoEat.pauseCombat) {
             isBlocking = false;
             return;
         }
 
         BaritonePlusConfig.CombatConfig cfg = BaritonePlusConfig.get().combat;
 
-        // Auto-Shield runs independently of combat.enabled
-        if (handleAutoShield(client, cfg)) {
+        // Auto-Shield runs independently of combat.enabled, but never steals keyUse from AutoEat
+        if (isEating) {
+            isBlocking = false;
+        } else if (handleAutoShield(client, cfg)) {
             return;
         }
 

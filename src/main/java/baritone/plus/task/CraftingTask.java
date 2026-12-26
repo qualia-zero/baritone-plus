@@ -90,7 +90,8 @@ public class CraftingTask {
             actionQueue.add(new BaritoneCommandAction("mine " + amount + " iron_ore deepslate_iron_ore"));
             virtualInventory.put(item, current + needed);
         } else if (item.equals("raw_iron")) {
-            ensureItem("iron_ore", needed);
+            // Baritone counts existing raw_iron against desiredQuantity, so pass total amount
+            ensureItem("iron_ore", amount);
             virtualInventory.put(item, current + needed);
         } else if (item.equals("diamond")) {
             ensureItem("iron_pickaxe", 1);

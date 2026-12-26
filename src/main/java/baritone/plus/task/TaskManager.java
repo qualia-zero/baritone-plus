@@ -46,15 +46,7 @@ public class TaskManager {
 
     private void stopBaritoneAndReleaseKeys(Minecraft client, IBaritone baritone) {
         if (baritone != null) {
-            boolean baritoneActive = baritone.getPathingBehavior().isPathing()
-                    || baritone.getMineProcess().isActive()
-                    || baritone.getGetToBlockProcess().isActive()
-                    || baritone.getFollowProcess().isActive()
-                    || baritone.getCustomGoalProcess().isActive()
-                    || baritone.getBuilderProcess().isActive()
-                    || baritone.getExploreProcess().isActive()
-                    || baritone.getFarmProcess().isActive();
-            if (baritoneActive) {
+            if (AutoCrafter.isBaritoneBusy(baritone)) {
                 baritone.getCommandManager().execute("stop");
                 baritone.getPathingBehavior().cancelEverything();
             }
@@ -216,14 +208,7 @@ public class TaskManager {
         }
 
         // Check if Baritone is busy
-        boolean isBusy = baritone.getPathingBehavior().isPathing()
-                || baritone.getMineProcess().isActive()
-                || baritone.getGetToBlockProcess().isActive()
-                || baritone.getFollowProcess().isActive()
-                || baritone.getCustomGoalProcess().isActive()
-                || baritone.getBuilderProcess().isActive()
-                || baritone.getExploreProcess().isActive()
-                || baritone.getFarmProcess().isActive();
+        boolean isBusy = AutoCrafter.isBaritoneBusy(baritone);
 
         if (isBusy) {
             if (currentTask != null && currentTask.hasMoreActions()) {

@@ -36,6 +36,14 @@ unimined.minecraft {
 dependencies {
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
     compileOnly fileTree(dir: 'libs', include: ['*.jar'])
+    testImplementation platform('org.junit:junit-bom:5.12.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation 'com.google.code.gson:gson:2.13.1'
+}
+
+test {
+    useJUnitPlatform()
 }
 
 processResources {
@@ -49,6 +57,7 @@ processResources {
 
 tasks.withType(JavaCompile).configureEach {
 	it.options.release = 25
+	it.options.compilerArgs << '-Xlint:deprecation'
 }
 
 java {

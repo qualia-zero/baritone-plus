@@ -9,6 +9,7 @@ import baritone.plus.util.AutoCrafter;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -77,18 +78,6 @@ public class AiAgentManager {
                     + "Keep defensive functions active between tasks unless the user explicitly asks to disable them.\n"
                     + "7. OUTPUT: Keep chat messages concise. Only finish when the user's goal is complete or blocked.";
 
-    private static final Map<String, String> DEEPSLATE_ORES = Map.of(
-            "iron_ore", "deepslate_iron_ore",
-            "coal_ore", "deepslate_coal_ore",
-            "diamond_ore", "deepslate_diamond_ore",
-            "gold_ore", "deepslate_gold_ore",
-            "redstone_ore", "deepslate_redstone_ore",
-            "lapis_ore", "deepslate_lapis_ore"
-    );
-
-    private static final String ALL_LOGS =
-            "oak_log birch_log spruce_log jungle_log acacia_log dark_oak_log mangrove_log cherry_log";
-
     private static final List<AiClient.ToolDefinition> TOOLS = buildTools();
     private static final int ACTION_TIMEOUT_TICKS = 2400; // 2 minutes at 20 TPS
     private static final int IDLE_DEBOUNCE_TICKS = 20;    // 1 second of continuous idle
@@ -104,6 +93,8 @@ public class AiAgentManager {
 
     private AiClient activeClient = null;
     private String activeApiKey = null;
+    private String activeModel = null;
+    private String activeThinkingLevel = null;
     private int consecutiveErrorTurns = 0;
     private long lastChatSentMs = 0L;
 
@@ -279,6 +270,8 @@ public class AiAgentManager {
         state = State.IDLE;
         activeClient = null;
         activeApiKey = null;
+        activeModel = null;
+        activeThinkingLevel = null;
         consecutiveErrorTurns = 0;
         pendingActionCall = null;
         pendingActionSummary = null;
@@ -337,9 +330,11 @@ public class AiAgentManager {
         state = State.WAITING_API;
         activeClient = clients.get(provider);
         activeApiKey = apiKey;
+        activeModel = cfg.aiBridge.model;
+        activeThinkingLevel = cfg.aiBridge.thinkingLevel;
         consecutiveErrorTurns = 0;
         JsonObject gameState = GameStateCollector.collect(client);
-        AutoCrafter.log(client, "§d[AI] §7Thinking (" + provider.displayName() + " / " + cfg.aiBridge.model + ")...");
+        AutoCrafter.log(client, "§d[AI] §7Thinking (" + provider.displayName() + " / " + activeModel + ")...");
 
         String fullInput = prompt + "\n\n[Live Game State]\n" + gameState;
         sendUserTurn(client, apiKey, fullInput);
@@ -497,6 +492,15 @@ public class AiAgentManager {
                 }
             }
             case TAKE_RESULT -> {
+                if (!client.player.containerMenu.getSlot(0).hasItem()) {
+                    for (int s = 1; s <= gridSize; s++) {
+                        if (!client.player.containerMenu.getSlot(s).getItem().isEmpty()) {
+                            AutoCrafter.clickSlot(client, syncId, s, 0, ContainerInput.QUICK_MOVE);
+                        }
+                    }
+                    finishCraftWithError(client, "No crafting result in slot 0 after placing pattern (check recipe).");
+                    return;
+                }
                 AutoCrafter.takeResult(client, 0);
                 craftCompletedBatches++;
                 if (craftCompletedBatches < craftTotalBatches) {
@@ -548,11 +552,14 @@ public class AiAgentManager {
     private void sendUserTurn(Minecraft client, String apiKey, String prompt) {
         BaritonePlusConfig cfg = BaritonePlusConfig.get();
         AiClient ai = activeClient != null ? activeClient : getConfiguredClient();
+        String model = (activeModel != null && !activeModel.isBlank()) ? activeModel : cfg.aiBridge.model;
+        String thinking = (activeThinkingLevel != null && !activeThinkingLevel.isBlank())
+                ? activeThinkingLevel : cfg.aiBridge.thinkingLevel;
         final long gen = runGeneration;
         activeRequest = ai.sendUserMessage(
                 apiKey,
-                cfg.aiBridge.model,
-                cfg.aiBridge.thinkingLevel,
+                model,
+                thinking,
                 SYSTEM_INSTRUCTION,
                 prompt,
                 TOOLS
@@ -562,11 +569,14 @@ public class AiAgentManager {
     private void sendToolResultsTurn(Minecraft client, String apiKey, List<AiClient.ToolResult> results) {
         BaritonePlusConfig cfg = BaritonePlusConfig.get();
         AiClient ai = activeClient != null ? activeClient : getConfiguredClient();
+        String model = (activeModel != null && !activeModel.isBlank()) ? activeModel : cfg.aiBridge.model;
+        String thinking = (activeThinkingLevel != null && !activeThinkingLevel.isBlank())
+                ? activeThinkingLevel : cfg.aiBridge.thinkingLevel;
         final long gen = runGeneration;
         activeRequest = ai.sendToolResults(
                 apiKey,
-                cfg.aiBridge.model,
-                cfg.aiBridge.thinkingLevel,
+                model,
+                thinking,
                 SYSTEM_INSTRUCTION,
                 results,
                 TOOLS
@@ -786,28 +796,7 @@ public class AiAgentManager {
         if (!tokens[0].equalsIgnoreCase("mine")) {
             return clean;
         }
-
-        StringBuilder sb = new StringBuilder("mine");
-        List<String> extras = new ArrayList<>();
-        for (int i = 1; i < tokens.length; i++) {
-            String t = tokens[i];
-            String lower = t.toLowerCase();
-            if ("cobblestone".equals(lower)) {
-                sb.append(" stone deepslate");
-            } else if ("log".equals(lower) || "logs".equals(lower)) {
-                sb.append(" ").append(ALL_LOGS);
-            } else {
-                sb.append(" ").append(t);
-                String deepslate = DEEPSLATE_ORES.get(lower);
-                if (deepslate != null && !clean.toLowerCase().contains(deepslate)) {
-                    extras.add(deepslate);
-                }
-            }
-        }
-        for (String extra : extras) {
-            sb.append(" ").append(extra);
-        }
-        return sb.toString();
+        return MineCommandSanitizer.expandMineCommand(clean, tokens);
     }
 
     private void stopBaritoneIfBusy() {
@@ -915,7 +904,8 @@ public class AiAgentManager {
                         if (candidate.equals(playerPos) || candidate.equals(playerPos.above())) continue;
                         BlockPos below = candidate.below();
                         BlockState belowState = client.level.getBlockState(below);
-                        if (!client.level.getBlockState(candidate).canBeReplaced() || !belowState.isSolid()) {
+                        if (!client.level.getBlockState(candidate).canBeReplaced()
+                                || !belowState.isFaceSturdy(client.level, below, Direction.UP)) {
                             continue;
                         }
                         // Never click interactive blocks (crafting_table/furnace/chest) without sneaking
@@ -1076,8 +1066,10 @@ public class AiAgentManager {
         }
 
         if ("block".equalsIgnoreCase(targetType)) {
+            Vec3 eyePos = client.player.getEyePosition();
             BlockPos playerPos = client.player.blockPosition();
             BlockPos bestPos = null;
+            BlockHitResult bestHit = null;
             double bestDistSq = 4.5 * 4.5;
             for (int dx = -4; dx <= 4; dx++) {
                 for (int dy = -3; dy <= 4; dy++) {
@@ -1087,23 +1079,28 @@ public class AiAgentManager {
                         if (bs.isAir()) continue;
                         String blockId = BuiltInRegistries.BLOCK.getKey(bs.getBlock()).getPath().toLowerCase();
                         if (blockId.contains(q)) {
-                            double dSq = client.player.getEyePosition().distanceToSqr(
-                                    pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
-                            if (dSq <= bestDistSq) {
+                            Vec3 center = new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+                            double dSq = eyePos.distanceToSqr(center);
+                            if (dSq > bestDistSq) continue;
+                            BlockHitResult clip = client.level.clip(new ClipContext(
+                                    eyePos, center, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, client.player));
+                            if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(pos)) {
                                 bestDistSq = dSq;
                                 bestPos = pos;
+                                bestHit = clip;
                             }
                         }
                     }
                 }
             }
-            if (bestPos == null) {
-                throw new IllegalStateException("No matching block within 4.5 blocks for: " + query);
+            if (bestPos == null || bestHit == null) {
+                throw new IllegalStateException("No unobstructed matching block within 4.5 blocks for: " + query);
             }
-            Vec3 hitVec = new Vec3(bestPos.getX() + 0.5, bestPos.getY() + 0.5, bestPos.getZ() + 0.5);
-            RotationManager.rotateTowards(client, hitVec, 180.0);
-            BlockHitResult hit = new BlockHitResult(hitVec, Direction.UP, bestPos, false);
-            client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+            RotationManager.rotateTowards(client, bestHit.getLocation(), 180.0);
+            InteractionResult res = client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, bestHit);
+            if (!res.consumesAction()) {
+                throw new IllegalStateException("Interaction failed for block at " + bestPos.toShortString());
+            }
             AutoCrafter.swingMainHand(client);
             AutoCrafter.log(client, "§d[AI] §7Interacted with block at " + bestPos.toShortString());
             return "Interacted with block at " + bestPos.toShortString();
@@ -1116,7 +1113,8 @@ public class AiAgentManager {
         if (!BaritonePlusConfig.get().aiBridge.allowGuiInteraction) {
             throw new IllegalStateException("allowGuiInteraction is disabled in config.");
         }
-        if (client.player == null || client.player.containerMenu == null || client.gameMode == null) {
+        if (!(client.gui.screen() instanceof AbstractContainerScreen<?>)
+                || client.player == null || client.player.containerMenu == null || client.gameMode == null) {
             throw new IllegalStateException("No open container menu.");
         }
         stopBaritoneIfBusy();
@@ -1168,16 +1166,7 @@ public class AiAgentManager {
     }
 
     private boolean isBaritoneBusy() {
-        IBaritone baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
-        return baritone != null && (
-                baritone.getPathingBehavior().isPathing()
-                        || baritone.getMineProcess().isActive()
-                        || baritone.getFollowProcess().isActive()
-                        || baritone.getCustomGoalProcess().isActive()
-                        || baritone.getBuilderProcess().isActive()
-                        || baritone.getExploreProcess().isActive()
-                        || baritone.getFarmProcess().isActive()
-        );
+        return AutoCrafter.isBaritoneBusy();
     }
 
     private static String getStringArg(JsonObject args, String key) {

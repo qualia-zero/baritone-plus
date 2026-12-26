@@ -43,7 +43,8 @@ import java.util.concurrent.TimeUnit;
 public class AiSecrets {
 
     private static final String SERVICE_NAME = "baritone-plus";
-    private static final byte[] VAULT_MAGIC = "BPSEC1".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] VAULT_MAGIC_V1 = "BPSEC1".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] VAULT_MAGIC_V2 = "BPSEC2".getBytes(StandardCharsets.US_ASCII);
     private static final int SALT_LEN = 16;
     private static final int IV_LEN = 12;
     private static final int GCM_TAG_BITS = 128;
@@ -58,6 +59,7 @@ public class AiSecrets {
     private record CachedSecret(String key, String source) {}
     private static final CachedSecret MISSING = new CachedSecret(null, "Missing");
     private static final Map<AiProvider, CachedSecret> CACHE = new EnumMap<>(AiProvider.class);
+    private static final Set<AiProvider> PREFETCHING = EnumSet.noneOf(AiProvider.class);
 
     private static volatile Boolean osKeyringAvailable = null;
     private static volatile boolean legacyMigrated = false;
@@ -198,6 +200,63 @@ public class AiSecrets {
 
     public static boolean hasApiKey(AiProvider provider) {
         return resolveCached(provider).key() != null;
+    }
+
+    public static boolean isCacheLoaded(AiProvider provider) {
+        if (provider == null) return true;
+        String envKey = System.getenv(provider.envVar());
+        if (envKey != null && !envKey.isBlank()) return true;
+        synchronized (LOCK) {
+            return CACHE.containsKey(provider);
+        }
+    }
+
+    public static String peekKeySource(AiProvider provider) {
+        if (provider == null) return "Missing";
+        String envKey = System.getenv(provider.envVar());
+        if (envKey != null && !envKey.isBlank()) {
+            return "Env (" + provider.envVar() + ")";
+        }
+        synchronized (LOCK) {
+            CachedSecret cached = CACHE.get(provider);
+            return cached != null ? cached.source() : "Loading...";
+        }
+    }
+
+    public static String peekMaskedKey(AiProvider provider) {
+        if (provider == null) return "";
+        String envKey = System.getenv(provider.envVar());
+        if (envKey != null && !envKey.isBlank()) {
+            return maskKey(envKey);
+        }
+        synchronized (LOCK) {
+            CachedSecret cached = CACHE.get(provider);
+            return cached != null ? maskKey(cached.key()) : "";
+        }
+    }
+
+    public static void prefetchAsync(AiProvider provider, Runnable onLoaded) {
+        if (provider == null || isCacheLoaded(provider)) {
+            if (onLoaded != null) onLoaded.run();
+            return;
+        }
+        synchronized (LOCK) {
+            if (!PREFETCHING.add(provider)) {
+                return;
+            }
+        }
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
+            try {
+                resolveCached(provider);
+            } finally {
+                synchronized (LOCK) {
+                    PREFETCHING.remove(provider);
+                }
+                if (onLoaded != null) {
+                    onLoaded.run();
+                }
+            }
+        });
     }
 
     public static String getKeySource(AiProvider provider) {
@@ -383,16 +442,16 @@ public class AiSecrets {
         }
         try {
             byte[] data = Files.readAllBytes(vaultPath);
-            if (data.length < VAULT_MAGIC.length + SALT_LEN + IV_LEN + 16) {
+            if (data.length < VAULT_MAGIC_V2.length + SALT_LEN + IV_LEN + 16) {
                 return new JsonObject();
             }
-            for (int i = 0; i < VAULT_MAGIC.length; i++) {
-                if (data[i] != VAULT_MAGIC[i]) {
-                    BaritonePlusClient.LOGGER.warn("Invalid secrets vault header.");
-                    return new JsonObject();
-                }
+            boolean isV2 = startsWith(data, VAULT_MAGIC_V2);
+            boolean isV1 = !isV2 && startsWith(data, VAULT_MAGIC_V1);
+            if (!isV2 && !isV1) {
+                BaritonePlusClient.LOGGER.warn("Invalid secrets vault header.");
+                return new JsonObject();
             }
-            int offset = VAULT_MAGIC.length;
+            int offset = VAULT_MAGIC_V2.length;
             byte[] salt = Arrays.copyOfRange(data, offset, offset + SALT_LEN);
             offset += SALT_LEN;
             byte[] iv = Arrays.copyOfRange(data, offset, offset + IV_LEN);
@@ -401,12 +460,13 @@ public class AiSecrets {
 
             byte[] masterKey = loadMasterKey(false);
             if (masterKey == null) {
+                BaritonePlusClient.LOGGER.warn("Secrets vault exists, but master key file is missing.");
                 return new JsonObject();
             }
             byte[] aesKeyBytes = null;
             byte[] plainBytes = null;
             try {
-                aesKeyBytes = deriveAesKey(masterKey, salt);
+                aesKeyBytes = isV2 ? deriveAesKeyV2(masterKey, salt) : deriveAesKeyV1(masterKey, salt);
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(aesKeyBytes, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
                 plainBytes = cipher.doFinal(cipherText);
@@ -418,9 +478,17 @@ public class AiSecrets {
                 zeroize(plainBytes);
             }
         } catch (Exception e) {
-            BaritonePlusClient.LOGGER.warn("Failed to decrypt secrets vault.", e);
+            BaritonePlusClient.LOGGER.warn("Failed to decrypt secrets vault (master key mismatch or moved profile). Existing vault was not overwritten until a new key is saved.", e);
             return new JsonObject();
         }
+    }
+
+    private static boolean startsWith(byte[] data, byte[] prefix) {
+        if (data.length < prefix.length) return false;
+        for (int i = 0; i < prefix.length; i++) {
+            if (data[i] != prefix[i]) return false;
+        }
+        return true;
     }
 
     private static void writeVault(JsonObject vault) {
@@ -436,7 +504,7 @@ public class AiSecrets {
             RANDOM.nextBytes(salt);
             RANDOM.nextBytes(iv);
 
-            aesKeyBytes = deriveAesKey(masterKey, salt);
+            aesKeyBytes = deriveAesKeyV2(masterKey, salt);
             plainBytes = GSON.toJson(vault).getBytes(StandardCharsets.UTF_8);
 
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -444,8 +512,8 @@ public class AiSecrets {
             byte[] cipherText = cipher.doFinal(plainBytes);
 
             ByteArrayOutputStream out = new ByteArrayOutputStream(
-                    VAULT_MAGIC.length + SALT_LEN + IV_LEN + cipherText.length);
-            out.write(VAULT_MAGIC);
+                    VAULT_MAGIC_V2.length + SALT_LEN + IV_LEN + cipherText.length);
+            out.write(VAULT_MAGIC_V2);
             out.write(salt);
             out.write(iv);
             out.write(cipherText);
@@ -479,9 +547,18 @@ public class AiSecrets {
         return key;
     }
 
-    private static byte[] deriveAesKey(byte[] masterKey, byte[] salt) throws Exception {
+    private static byte[] deriveAesKeyV2(byte[] masterKey, byte[] salt) throws Exception {
+        String b64 = Base64.getEncoder().encodeToString(masterKey);
+        return runPbkdf2(b64, salt);
+    }
+
+    private static byte[] deriveAesKeyV1(byte[] masterKey, byte[] salt) throws Exception {
         String b64 = Base64.getEncoder().encodeToString(masterKey);
         String material = b64 + ":" + System.getProperty("user.name", "") + ":" + System.getProperty("os.name", "");
+        return runPbkdf2(material, salt);
+    }
+
+    private static byte[] runPbkdf2(String material, byte[] salt) throws Exception {
         char[] chars = material.toCharArray();
         PBEKeySpec spec = new PBEKeySpec(chars, salt, PBKDF2_ITERATIONS, 256);
         try {

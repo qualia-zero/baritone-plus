@@ -339,8 +339,10 @@ public class GeminiClient implements AiClient {
                             ? step.get("type").getAsString() : "";
 
                     if ("function_call".equals(type)) {
-                        String callId = step.has("id") ? step.get("id").getAsString() : "";
-                        String name = step.has("name") ? step.get("name").getAsString() : "";
+                        String callId = step.has("id") && !step.get("id").isJsonNull()
+                                ? step.get("id").getAsString() : "";
+                        String name = step.has("name") && !step.get("name").isJsonNull()
+                                ? step.get("name").getAsString() : "";
                         JsonObject args = step.has("arguments") && step.get("arguments").isJsonObject()
                                 ? step.getAsJsonObject("arguments") : new JsonObject();
                         calls.add(new ToolCall(callId, name, args));
@@ -348,13 +350,14 @@ public class GeminiClient implements AiClient {
                         for (JsonElement cEl : step.getAsJsonArray("content")) {
                             if (!cEl.isJsonObject()) continue;
                             JsonObject cObj = cEl.getAsJsonObject();
-                            String cType = cObj.has("type") ? cObj.get("type").getAsString() : "";
-                            if ("text".equals(cType) && cObj.has("text")) {
+                            String cType = cObj.has("type") && !cObj.get("type").isJsonNull()
+                                    ? cObj.get("type").getAsString() : "";
+                            if ("text".equals(cType) && cObj.has("text") && !cObj.get("text").isJsonNull()) {
                                 if (!textOut.isEmpty()) textOut.append("\n");
                                 textOut.append(cObj.get("text").getAsString());
                             }
                         }
-                    } else if ("text".equals(type) && step.has("text")) {
+                    } else if ("text".equals(type) && step.has("text") && !step.get("text").isJsonNull()) {
                         if (!textOut.isEmpty()) textOut.append("\n");
                         textOut.append(step.get("text").getAsString());
                     }

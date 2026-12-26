@@ -1,5 +1,7 @@
 package baritone.plus.util;
 
+import baritone.api.BaritoneAPI;
+import baritone.api.IBaritone;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.CraftingScreen;
 import net.minecraft.client.gui.screens.inventory.FurnaceScreen;
@@ -166,41 +168,31 @@ public class AutoCrafter {
         return null;
     }
 
+    public static boolean isBaritoneBusy() {
+        return isBaritoneBusy(BaritoneAPI.getProvider().getPrimaryBaritone());
+    }
+
+    public static boolean isBaritoneBusy(IBaritone baritone) {
+        return baritone != null && (
+                baritone.getPathingBehavior().isPathing()
+                        || baritone.getMineProcess().isActive()
+                        || baritone.getGetToBlockProcess().isActive()
+                        || baritone.getFollowProcess().isActive()
+                        || baritone.getCustomGoalProcess().isActive()
+                        || baritone.getBuilderProcess().isActive()
+                        || baritone.getExploreProcess().isActive()
+                        || baritone.getFarmProcess().isActive()
+        );
+    }
+
     public static int getSelectedSlot(Minecraft client) {
         if (client.player == null) return 0;
-        try {
-            java.lang.reflect.Field field = net.minecraft.world.entity.player.Inventory.class.getDeclaredField("selected");
-            field.setAccessible(true);
-            return field.getInt(client.player.getInventory());
-        } catch (Exception e) {
-            try {
-                java.lang.reflect.Field field = net.minecraft.world.entity.player.Inventory.class.getDeclaredField("selectedSlot");
-                field.setAccessible(true);
-                return field.getInt(client.player.getInventory());
-            } catch (Exception ex) {
-                return 0;
-            }
-        }
+        return client.player.getInventory().getSelectedSlot();
     }
 
     public static void setSelectedSlot(Minecraft client, int slot) {
-        if (client.player == null) return;
-        try {
-            java.lang.reflect.Field field = net.minecraft.world.entity.player.Inventory.class.getDeclaredField("selected");
-            field.setAccessible(true);
-            field.setInt(client.player.getInventory(), slot);
-        } catch (Exception e) {
-            try {
-                java.lang.reflect.Field field = net.minecraft.world.entity.player.Inventory.class.getDeclaredField("selectedSlot");
-                field.setAccessible(true);
-                field.setInt(client.player.getInventory(), slot);
-            } catch (Exception ex) {
-                // Ignore
-            }
-        }
-        if (client.player.connection != null) {
-            client.player.connection.send(new net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket(slot));
-        }
+        if (client.player == null || slot < 0 || slot >= 9) return;
+        client.player.getInventory().setSelectedSlot(slot);
     }
 
     public static boolean selectItemInHotbar(Minecraft client, String itemName) {
@@ -253,9 +245,8 @@ public class AutoCrafter {
     }
 
     public static void log(Minecraft client, String message) {
-        if (client.player != null) {
-            String cleanMessage = message.replaceAll("§[0-9a-fA-Fk-oK-OrR]", "");
-            client.player.sendSystemMessage(net.minecraft.network.chat.Component.literal("§b[Baritone+] §7" + cleanMessage));
+        if (client != null && client.player != null && message != null) {
+            client.player.sendSystemMessage(net.minecraft.network.chat.Component.literal("§b[Baritone+] §7" + message));
         }
     }
 
@@ -381,7 +372,7 @@ public class AutoCrafter {
         }
     }
 
-    private static int findBestHotbarSlotToSwap(Minecraft client) {
+    public static int findBestHotbarSlotToSwap(Minecraft client) {
         if (client.player == null) return 0;
         
         // 1. First choice: any empty slot
